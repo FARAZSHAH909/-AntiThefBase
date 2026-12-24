@@ -275,8 +275,19 @@
     `;
   }
 
+  function getDeviceLastActivityMs(dev) {
+    const statusTs = Number(dev?.status?.last_seen || 0);
+    const locTs = Number(dev?.location?.timestamp || 0);
+    return Math.max(
+      Number.isFinite(statusTs) ? statusTs : 0,
+      Number.isFinite(locTs) ? locTs : 0
+    );
+  }
+
   function syncDeviceSelectOptions() {
-    const ids = Object.keys(devicesData);
+    const ids = Object.keys(devicesData).sort(
+      (a, b) => getDeviceLastActivityMs(devicesData[b]) - getDeviceLastActivityMs(devicesData[a])
+    );
     const select = $("deviceSelect");
 
     if (ids.length === 0) {
@@ -285,18 +296,24 @@
       return;
     }
 
-    if (!activeDeviceId || !devicesData[activeDeviceId]) {
-      activeDeviceId = ids[0];
+    const newestId = ids[0];
+    const currentTs = activeDeviceId ? getDeviceLastActivityMs(devicesData[activeDeviceId]) : 0;
+    const newestTs = getDeviceLastActivityMs(devicesData[newestId]);
+    // Auto-select the newest live device if nothing is selected, missing, or saved device is old/stale (>15 min behind)
+    if (!activeDeviceId || !devicesData[activeDeviceId] || (newestId !== activeDeviceId && newestTs - currentTs > 15 * 60000)) {
+      activeDeviceId = newestId;
       localStorage.setItem(STORAGE_KEYS.device, activeDeviceId);
     }
 
-    const sig = ids.map((id) => `${id}:${devicesData[id]?.location?.model || ""}`).join("|");
+    const sig = ids.map((id) => `${id}:${devicesData[id]?.location?.model || ""}:${Math.floor(getDeviceLastActivityMs(devicesData[id]) / 60000)}`).join("|");
     if (select.dataset.sig !== sig) {
       select.dataset.sig = sig;
       select.innerHTML = ids
         .map((id) => {
           const model = devicesData[id]?.location?.model || devicesData[id]?.status?.model || "Android";
-          return `<option value="${escapeHtml(id)}">${escapeHtml(model)} (${escapeHtml(id)})</option>`;
+          const ts = getDeviceLastActivityMs(devicesData[id]);
+          const ageLabel = ts > 0 && Date.now() - ts < 5 * 60000 ? "LIVE" : ts > 0 ? formatTimeAgo(ts) : "old";
+          return `<option value="${escapeHtml(id)}">${escapeHtml(model)} — ${escapeHtml(ageLabel)} (${escapeHtml(id)})</option>`;
         })
         .join("");
     }

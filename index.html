@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Anti-Theft Command Map</title>
+
+  <!-- Leaflet 1.9.4 (Free, zero API key required) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
+
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Left Tactical Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="brand-header">
+        <div class="brand-icon">
+          <i data-lucide="shield-check"></i>
+        </div>
+        <div>
+          <h1>Anti-Theft Map</h1>
+          <span class="sub" id="connStatus">Connecting to Firebase...</span>
+        </div>
+        <button class="icon-btn mobile-close" id="closeSidebarBtn" title="Close">
+          <i data-lucide="x"></i>
+        </button>
+      </div>
+
+      <!-- Device Selector -->
+      <div class="panel-section">
+        <label class="section-label">Active Device</label>
+        <div class="row">
+          <select id="deviceSelect" class="select-input">
+            <option value="">Loading devices...</option>
+          </select>
+          <button class="icon-btn" id="refreshBtn" title="Refresh Now">
+            <i data-lucide="refresh-cw"></i>
+          </button>
+        </div>
+        <div class="stat-grid" id="deviceStats">
+          <div class="stat-card">
+            <span class="stat-k">Battery</span>
+            <span class="stat-v" id="statBattery">--%</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-k">Network</span>
+            <span class="stat-v" id="statNetwork">--</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-k">Distance</span>
+            <span class="stat-v" id="statDistance">0.0 km</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-k">Points</span>
+            <span class="stat-v" id="statPoints">0</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Sidebar Tabs -->
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="history">History</button>
+        <button class="tab-btn" data-tab="alerts">Alerts</button>
+        <button class="tab-btn" data-tab="controls">Controls</button>
+        <button class="tab-btn" data-tab="config">Config</button>
+      </div>
+
+      <!-- TAB: HISTORY -->
+      <div class="tab-pane active" id="tab-history">
+        <div class="filter-bar">
+          <button class="chip active" data-range="all">All</button>
+          <button class="chip" data-range="1h">1h</button>
+          <button class="chip" data-range="6h">6h</button>
+          <button class="chip" data-range="24h">24h</button>
+          <button class="chip" data-range="7d">7d</button>
+        </div>
+        <div class="export-row">
+          <button class="ghost-btn" id="fitRouteBtn"><i data-lucide="scan"></i> Fit Route</button>
+          <button class="ghost-btn" id="exportCsvBtn"><i data-lucide="download"></i> CSV</button>
+          <button class="ghost-btn" id="openGmapsBtn"><i data-lucide="external-link"></i> Maps</button>
+        </div>
+        <div class="list-scroll" id="historyList">
+          <div class="empty-state">Waiting for device location history...</div>
+        </div>
+      </div>
+
+      <!-- TAB: ALERTS -->
+      <div class="tab-pane" id="tab-alerts">
+        <div class="list-scroll" id="alertsList">
+          <div class="empty-state">No alerts recorded yet.</div>
+        </div>
+      </div>
+
+      <!-- TAB: REMOTE CONTROLS -->
+      <div class="tab-pane" id="tab-controls">
+        <p class="hint">Commands are pushed to <code>antitheft_devices/&lt;id&gt;/commands</code> and executed on the phone.</p>
+        <div class="cmd-grid">
+          <button class="cmd-btn danger" data-cmd="LOCK"><i data-lucide="lock"></i> Lock Phone</button>
+          <button class="cmd-btn warn" data-cmd="SIREN"><i data-lucide="volume-2"></i> Start Siren</button>
+          <button class="cmd-btn" data-cmd="STOP"><i data-lucide="volume-x"></i> Stop Siren</button>
+          <button class="cmd-btn info" data-cmd="LOCATE"><i data-lucide="crosshair"></i> Locate Now</button>
+          <button class="cmd-btn purple" data-cmd="CAPTURE"><i data-lucide="camera"></i> Capture Media</button>
+          <button class="cmd-btn dark" data-cmd="SHUTDOWN"><i data-lucide="power"></i> Fake Shutdown</button>
+          <button class="cmd-btn" data-cmd="HIDE"><i data-lucide="eye-off"></i> Hide Icon</button>
+          <button class="cmd-btn" data-cmd="UNHIDE"><i data-lucide="eye"></i> Show Icon</button>
+        </div>
+        <div class="msg-box">
+          <label class="section-label">Show Lost Phone Message</label>
+          <input type="text" id="lostMsgInput" class="text-input" placeholder="LOST PHONE — Call 0300-1234567" />
+          <button class="primary-btn" id="sendMsgCmdBtn"><i data-lucide="message-square-warning"></i> Send Lost Message</button>
+        </div>
+        <div class="cmd-status" id="cmdStatus"></div>
+      </div>
+
+      <!-- TAB: CONFIG -->
+      <div class="tab-pane" id="tab-config">
+        <label class="section-label">Firebase RTDB Base URL</label>
+        <input type="text" id="rtdbUrlInput" class="text-input" value="https://stealthapp-50da2-default-rtdb.firebaseio.com" />
+
+        <label class="section-label">Firebase Auth Token / Secret (Optional)</label>
+        <input type="password" id="rtdbTokenInput" class="text-input" placeholder="Stored only in your browser localStorage" />
+
+        <label class="section-label">Auto-Refresh Interval (seconds)</label>
+        <input type="number" id="pollSecInput" class="text-input" min="5" max="120" value="10" />
+
+        <button class="primary-btn" id="saveConfigBtn"><i data-lucide="save"></i> Save & Reconnect</button>
+        <p class="hint">Zero secrets are committed to GitHub. Your auth token stays strictly inside your browser's localStorage.</p>
+      </div>
+    </aside>
+
+    <!-- Main Map Area -->
+    <main class="map-stage">
+      <button class="floating-toggle" id="openSidebarBtn" title="Menu">
+        <i data-lucide="panel-left-open"></i>
+      </button>
+
+      <!-- Map Layer Switcher -->
+      <div class="layer-bar">
+        <button class="layer-btn active" data-layer="hybrid">Satellite+</button>
+        <button class="layer-btn" data-layer="streets">Streets</button>
+        <button class="layer-btn" data-layer="satellite">Satellite</button>
+        <button class="layer-btn" data-layer="dark">Dark</button>
+      </div>
+
+      <!-- Live Coordinates Pill -->
+      <div class="coords-pill" id="coordsPill">
+        <span class="dot live"></span>
+        <span id="coordsText">No GPS fix yet</span>
+        <button class="mini-btn" id="copyCoordsBtn" title="Copy Coordinates">
+          <i data-lucide="copy"></i>
+        </button>
+      </div>
+
+      <div id="map"></div>
+
+      <!-- Interactive Route Playback Dock -->
+      <div class="playback-bar" id="playbackBar">
+        <button class="play-btn" id="playBtn" title="Play/Pause Route History">
+          <i data-lucide="play" id="playIcon"></i>
+        </button>
+        <div class="playback-meta">
+          <div class="playback-top">
+            <span id="playbackTime">Timeline Playback</span>
+            <span id="playbackIndex">0 / 0</span>
+          </div>
+          <input type="range" id="playbackSlider" min="0" max="0" value="0" />
+        </div>
+        <select id="speedSelect" class="speed-select" title="Playback Speed">
+          <option value="900">1x</option>
+          <option value="450">2x</option>
+          <option value="180">5x</option>
+        </select>
+      </div>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Anti-Theft Command Map</title>
+  <title>Stealth Anti-Theft • Live Location &amp; Command Console</title>
 
-  <!-- Leaflet 1.9.4 (Free, zero API key required) -->
+  <!-- Leaflet 1.9.4 -->
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 
@@ -15,168 +15,470 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Left Tactical Sidebar -->
+  <div class="dashboard-shell">
+    <!-- Mobile Drawer Backdrop -->
+    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+
+    <!-- Left Sidebar (Matches Stealth Admin Dashboard) -->
     <aside class="sidebar" id="sidebar">
-      <div class="brand-header">
-        <div class="brand-icon">
+      <div class="sidebar-brand">
+        <div class="brand-logo">
           <i data-lucide="shield-check"></i>
         </div>
-        <div>
-          <h1>Anti-Theft Map</h1>
-          <span class="sub" id="connStatus">Connecting to Firebase...</span>
+        <div class="brand-text">
+          <h1>STEALTH<span>ANTI-THEFT</span></h1>
+          <span class="brand-sub">GPS &amp; COMMAND VAULT</span>
         </div>
-        <button class="icon-btn mobile-close" id="closeSidebarBtn" title="Close">
+        <button class="icon-btn mobile-only" id="closeSidebarBtn" aria-label="Close menu">
           <i data-lucide="x"></i>
         </button>
       </div>
 
-      <!-- Device Selector -->
-      <div class="panel-section">
-        <label class="section-label">Active Device</label>
-        <div class="row">
-          <select id="deviceSelect" class="select-input">
-            <option value="">Loading devices...</option>
-          </select>
-          <button class="icon-btn" id="refreshBtn" title="Refresh Now">
-            <i data-lucide="refresh-cw"></i>
-          </button>
-        </div>
-        <div class="stat-grid" id="deviceStats">
-          <div class="stat-card">
-            <span class="stat-k">Battery</span>
-            <span class="stat-v" id="statBattery">--%</span>
+      <!-- Device Quick Status Card -->
+      <div class="sidebar-status-wrap">
+        <div class="device-status-card" id="sidebarDeviceCard">
+          <div class="status-card-top">
+            <span class="status-card-label">
+              <i data-lucide="radio"></i>
+              <span>Active Telemetry</span>
+            </span>
+            <span class="status-pill live" id="sidebarConnBadge">SYNCING</span>
           </div>
-          <div class="stat-card">
-            <span class="stat-k">Network</span>
-            <span class="stat-v" id="statNetwork">--</span>
-          </div>
-          <div class="stat-card">
-            <span class="stat-k">Distance</span>
-            <span class="stat-v" id="statDistance">0.0 km</span>
-          </div>
-          <div class="stat-card">
-            <span class="stat-k">Points</span>
-            <span class="stat-v" id="statPoints">0</span>
+          <div class="status-card-model" id="sidebarDeviceModel">Select a device</div>
+          <div class="status-card-meta">
+            <span id="sidebarBattery">Bat: --%</span>
+            <span>•</span>
+            <span id="sidebarArmed">Armed: --</span>
           </div>
         </div>
       </div>
 
-      <!-- Sidebar Tabs -->
-      <div class="tabs">
-        <button class="tab-btn active" data-tab="history">History</button>
-        <button class="tab-btn" data-tab="alerts">Alerts</button>
-        <button class="tab-btn" data-tab="controls">Controls</button>
-        <button class="tab-btn" data-tab="config">Config</button>
-      </div>
+      <!-- Navigation Links -->
+      <nav class="sidebar-nav" aria-label="Primary Navigation">
+        <button class="nav-item active" data-view="tracker">
+          <i data-lucide="map-pin"></i>
+          <span>Live Location</span>
+        </button>
+        <button class="nav-item" data-view="alerts">
+          <i data-lucide="shield-alert"></i>
+          <span>Intruder Alerts</span>
+          <span class="nav-badge" id="navAlertsBadge" hidden>0</span>
+        </button>
+        <button class="nav-item" data-view="controls">
+          <i data-lucide="terminal"></i>
+          <span>Remote Commands</span>
+        </button>
+        <button class="nav-item" data-view="config">
+          <i data-lucide="settings"></i>
+          <span>Firebase Config</span>
+        </button>
+      </nav>
 
-      <!-- TAB: HISTORY -->
-      <div class="tab-pane active" id="tab-history">
-        <div class="filter-bar">
-          <button class="chip active" data-range="all">All</button>
-          <button class="chip" data-range="1h">1h</button>
-          <button class="chip" data-range="6h">6h</button>
-          <button class="chip" data-range="24h">24h</button>
-          <button class="chip" data-range="7d">7d</button>
+      <!-- Sidebar Footer -->
+      <div class="sidebar-footer">
+        <div class="footer-note">
+          <i data-lucide="lock"></i>
+          <span>Client-side localStorage vault</span>
         </div>
-        <div class="export-row">
-          <button class="ghost-btn" id="fitRouteBtn"><i data-lucide="scan"></i> Fit Route</button>
-          <button class="ghost-btn" id="exportCsvBtn"><i data-lucide="download"></i> CSV</button>
-          <button class="ghost-btn" id="openGmapsBtn"><i data-lucide="external-link"></i> Maps</button>
-        </div>
-        <div class="list-scroll" id="historyList">
-          <div class="empty-state">Waiting for device location history...</div>
-        </div>
-      </div>
-
-      <!-- TAB: ALERTS -->
-      <div class="tab-pane" id="tab-alerts">
-        <div class="list-scroll" id="alertsList">
-          <div class="empty-state">No alerts recorded yet.</div>
-        </div>
-      </div>
-
-      <!-- TAB: REMOTE CONTROLS -->
-      <div class="tab-pane" id="tab-controls">
-        <p class="hint">Commands are pushed to <code>antitheft_devices/&lt;id&gt;/commands</code> and executed on the phone.</p>
-        <div class="cmd-grid">
-          <button class="cmd-btn danger" data-cmd="LOCK"><i data-lucide="lock"></i> Lock Phone</button>
-          <button class="cmd-btn warn" data-cmd="SIREN"><i data-lucide="volume-2"></i> Start Siren</button>
-          <button class="cmd-btn" data-cmd="STOP"><i data-lucide="volume-x"></i> Stop Siren</button>
-          <button class="cmd-btn info" data-cmd="LOCATE"><i data-lucide="crosshair"></i> Locate Now</button>
-          <button class="cmd-btn purple" data-cmd="CAPTURE"><i data-lucide="camera"></i> Capture Media</button>
-          <button class="cmd-btn dark" data-cmd="SHUTDOWN"><i data-lucide="power"></i> Fake Shutdown</button>
-          <button class="cmd-btn" data-cmd="HIDE"><i data-lucide="eye-off"></i> Hide Icon</button>
-          <button class="cmd-btn" data-cmd="UNHIDE"><i data-lucide="eye"></i> Show Icon</button>
-        </div>
-        <div class="msg-box">
-          <label class="section-label">Show Lost Phone Message</label>
-          <input type="text" id="lostMsgInput" class="text-input" placeholder="LOST PHONE — Call 0300-1234567" />
-          <button class="primary-btn" id="sendMsgCmdBtn"><i data-lucide="message-square-warning"></i> Send Lost Message</button>
-        </div>
-        <div class="cmd-status" id="cmdStatus"></div>
-      </div>
-
-      <!-- TAB: CONFIG -->
-      <div class="tab-pane" id="tab-config">
-        <label class="section-label">Firebase RTDB Base URL</label>
-        <input type="text" id="rtdbUrlInput" class="text-input" value="https://stealthapp-50da2-default-rtdb.firebaseio.com" />
-
-        <label class="section-label">Firebase Auth Token / Secret (Optional)</label>
-        <input type="password" id="rtdbTokenInput" class="text-input" placeholder="Stored only in your browser localStorage" />
-
-        <label class="section-label">Auto-Refresh Interval (seconds)</label>
-        <input type="number" id="pollSecInput" class="text-input" min="5" max="120" value="10" />
-
-        <button class="primary-btn" id="saveConfigBtn"><i data-lucide="save"></i> Save & Reconnect</button>
-        <p class="hint">Zero secrets are committed to GitHub. Your auth token stays strictly inside your browser's localStorage.</p>
+        <div class="footer-time" id="lastSyncFooter">Waiting for snapshot...</div>
       </div>
     </aside>
 
-    <!-- Main Map Area -->
-    <main class="map-stage">
-      <button class="floating-toggle" id="openSidebarBtn" title="Menu">
-        <i data-lucide="panel-left-open"></i>
-      </button>
-
-      <!-- Map Layer Switcher -->
-      <div class="layer-bar">
-        <button class="layer-btn active" data-layer="hybrid">Satellite+</button>
-        <button class="layer-btn" data-layer="streets">Streets</button>
-        <button class="layer-btn" data-layer="satellite">Satellite</button>
-        <button class="layer-btn" data-layer="dark">Dark</button>
-      </div>
-
-      <!-- Live Coordinates Pill -->
-      <div class="coords-pill" id="coordsPill">
-        <span class="dot live"></span>
-        <span id="coordsText">No GPS fix yet</span>
-        <button class="mini-btn" id="copyCoordsBtn" title="Copy Coordinates">
-          <i data-lucide="copy"></i>
-        </button>
-      </div>
-
-      <div id="map"></div>
-
-      <!-- Interactive Route Playback Dock -->
-      <div class="playback-bar" id="playbackBar">
-        <button class="play-btn" id="playBtn" title="Play/Pause Route History">
-          <i data-lucide="play" id="playIcon"></i>
-        </button>
-        <div class="playback-meta">
-          <div class="playback-top">
-            <span id="playbackTime">Timeline Playback</span>
-            <span id="playbackIndex">0 / 0</span>
+    <!-- Main Right Shell -->
+    <div class="main-shell">
+      <!-- Top Sticky Header -->
+      <header class="top-header">
+        <div class="header-left">
+          <button class="icon-btn mobile-only" id="openSidebarBtn" aria-label="Open navigation menu">
+            <i data-lucide="menu"></i>
+          </button>
+          <div class="header-titles">
+            <div class="title-row">
+              <h2 id="pageTitle">Live GPS Location Tracker</h2>
+              <span class="live-rtdb-pill" id="liveRtdbPill" title="Firebase RTDB Connection Status">
+                <span class="pulse-dot" id="liveDot"></span>
+                <span id="livePillText">CONNECTING</span>
+              </span>
+            </div>
+            <p class="header-subtitle" id="pageSubtitle">
+              Real-time Firebase coordinates, route trail reconstruction, and anti-theft telemetry
+            </p>
           </div>
-          <input type="range" id="playbackSlider" min="0" max="0" value="0" />
         </div>
-        <select id="speedSelect" class="speed-select" title="Playback Speed">
-          <option value="900">1x</option>
-          <option value="450">2x</option>
-          <option value="180">5x</option>
-        </select>
-      </div>
-    </main>
+
+        <div class="header-right">
+          <!-- Device Selector -->
+          <div class="device-select-wrap">
+            <i data-lucide="smartphone"></i>
+            <select id="deviceSelect" aria-label="Select tracked device">
+              <option value="">Loading devices...</option>
+            </select>
+          </div>
+
+          <button class="header-action-btn" id="refreshBtn" title="Refresh data now">
+            <i data-lucide="refresh-cw" id="refreshIcon"></i>
+            <span class="hide-sm">Sync</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Main Scrollable Content Area -->
+      <main class="content-pane">
+        <!-- Global Connection / Notice Banner -->
+        <div class="notice-banner" id="noticeBanner" hidden>
+          <i data-lucide="alert-triangle"></i>
+          <span id="noticeText"></span>
+        </div>
+
+        <!-- VIEW 1: LIVE LOCATION TRACKER (Matches Stealth Dashboard Location Page) -->
+        <section class="view-section active" id="view-tracker">
+          <!-- Top 4 KPI Metric Cards -->
+          <div class="metrics-grid">
+            <div class="metric-card">
+              <div class="metric-icon emerald" id="kpiConnIconBox">
+                <i data-lucide="wifi"></i>
+              </div>
+              <div class="metric-body">
+                <span class="metric-label">FIREBASE STREAM</span>
+                <strong class="metric-value emerald-text" id="kpiConnState">Connecting...</strong>
+                <span class="metric-sub" id="kpiBatteryNet">Battery --% • Network --</span>
+              </div>
+            </div>
+
+            <div class="metric-card">
+              <div class="metric-icon blue">
+                <i data-lucide="map-pin"></i>
+              </div>
+              <div class="metric-body">
+                <span class="metric-label">CURRENT POSITION</span>
+                <div class="metric-value-row">
+                  <strong class="metric-value mono truncate" id="kpiCoords">Waiting for GPS</strong>
+                  <button class="mini-copy-btn" id="copyCoordsBtn" title="Copy coordinates">
+                    <i data-lucide="copy"></i>
+                  </button>
+                </div>
+                <span class="metric-sub" id="kpiAccuracy">Accuracy: --</span>
+              </div>
+            </div>
+
+            <div class="metric-card">
+              <div class="metric-icon purple">
+                <i data-lucide="clock"></i>
+              </div>
+              <div class="metric-body">
+                <span class="metric-label">LAST FIX TIME</span>
+                <strong class="metric-value" id="kpiLastUpdate">No signal</strong>
+                <span class="metric-sub" id="kpiTriggerType">Trigger: --</span>
+              </div>
+            </div>
+
+            <div class="metric-card">
+              <div class="metric-icon amber">
+                <i data-lucide="history"></i>
+              </div>
+              <div class="metric-body">
+                <span class="metric-label">ROUTE &amp; ALERTS</span>
+                <strong class="metric-value mono" id="kpiTrailStats">0 pts • 0.00 km</strong>
+                <span class="metric-sub" id="kpiAlertCount">0 intruder alerts</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Map Controls Toolbar (Clean, Zero Overlap) -->
+          <div class="toolbar-card">
+            <div class="toolbar-group">
+              <!-- Time Range Chips -->
+              <div class="segmented-group" id="rangeChips" aria-label="Time range filter">
+                <button class="seg-btn active" data-range="all">All</button>
+                <button class="seg-btn" data-range="1h">1h</button>
+                <button class="seg-btn" data-range="6h">6h</button>
+                <button class="seg-btn" data-range="24h">24h</button>
+                <button class="seg-btn" data-range="7d">7d</button>
+              </div>
+
+              <!-- Map Layers -->
+              <div class="segmented-group" id="layerBar" aria-label="Map tile style">
+                <button class="seg-btn" data-layer="streets">Street</button>
+                <button class="seg-btn" data-layer="dark">Dark</button>
+                <button class="seg-btn" data-layer="satellite">Satellite</button>
+                <button class="seg-btn active" data-layer="hybrid">Hybrid</button>
+              </div>
+
+              <!-- Toggles -->
+              <button class="toggle-pill active" id="toggleTrailBtn" title="Show or hide past path">
+                <i data-lucide="layers"></i>
+                <span>Past Trail</span>
+              </button>
+
+              <button class="toggle-pill active" id="toggleFollowBtn" title="Auto-center on live updates">
+                <i data-lucide="crosshair"></i>
+                <span>Follow Live</span>
+              </button>
+
+              <button class="toggle-pill" id="fitRouteBtn" title="Zoom to fit full route">
+                <i data-lucide="scan"></i>
+                <span>Fit Route</span>
+              </button>
+            </div>
+
+            <div class="toolbar-group">
+              <button class="btn-emerald" id="fetchLiveNowBtn" title="Send LOCATE command and refresh">
+                <i data-lucide="crosshair"></i>
+                <span>Fetch Live Now</span>
+              </button>
+
+              <button class="btn-surface" id="openGmapsBtn" title="Open live position in Google Maps">
+                <i data-lucide="navigation"></i>
+                <span>Google Maps</span>
+                <i data-lucide="external-link" class="tiny-icon"></i>
+              </button>
+
+              <button class="btn-surface" id="exportCsvBtn" title="Download filtered points as CSV">
+                <i data-lucide="download"></i>
+                <span class="hide-sm">CSV</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Interactive Map Container + Integrated Playback Dock -->
+          <div class="map-card">
+            <div id="map" class="map-canvas"></div>
+
+            <!-- Clean Bottom Playback Bar (Docked inside card footer, never overlaps controls) -->
+            <div class="playback-dock">
+              <button class="play-btn" id="playBtn" title="Play or pause route history">
+                <i data-lucide="play" id="playIcon"></i>
+              </button>
+              <div class="playback-track">
+                <div class="playback-labels">
+                  <span id="playbackTime">Route Playback Ready</span>
+                  <span class="mono" id="playbackIndex">0 / 0</span>
+                </div>
+                <input type="range" id="playbackSlider" min="0" max="0" value="0" aria-label="Route timeline slider" />
+              </div>
+              <select id="speedSelect" class="speed-select" aria-label="Playback speed">
+                <option value="900">1x</option>
+                <option value="450" selected>2x</option>
+                <option value="180">5x</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Location Movement History Table (Matches Stealth Dashboard Table) -->
+          <div class="table-card">
+            <div class="table-header">
+              <div class="table-title">
+                <i data-lucide="history"></i>
+                <h3>Location Movement History</h3>
+              </div>
+              <div class="table-header-meta">
+                <span class="muted-meta" id="historyTableCount">0 points shown</span>
+                <button class="btn-surface small" id="loadMoreHistoryBtn" hidden>Load Older</button>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Coordinates (Lat, Lng)</th>
+                    <th>Trigger / Provider</th>
+                    <th>Battery / Network</th>
+                    <th>Accuracy</th>
+                    <th class="text-right">Map Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="historyTableBody">
+                  <tr>
+                    <td colspan="6" class="empty-cell">Waiting for device location telemetry...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 2: SECURITY & INTRUDER ALERTS -->
+        <section class="view-section" id="view-alerts">
+          <div class="section-card">
+            <div class="section-head">
+              <div>
+                <h3>Intruder &amp; Security Alerts</h3>
+                <p>Failed lockscreen attempts, fake shutdown triggers, and anti-theft events</p>
+              </div>
+              <span class="badge-pill rose" id="alertsSummaryBadge">0 Total Alerts</span>
+            </div>
+            <div class="alerts-grid" id="alertsList">
+              <div class="empty-box">No security alerts recorded for this device yet.</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 3: REMOTE DEVICE COMMAND CENTER -->
+        <section class="view-section" id="view-controls">
+          <div class="controls-layout">
+            <div class="section-card">
+              <div class="section-head">
+                <div>
+                  <h3>Anti-Theft Remote Commands</h3>
+                  <p>Dispatches instant instructions to <code>antitheft_devices/&lt;id&gt;/commands</code></p>
+                </div>
+                <span class="badge-pill emerald" id="ctrlDeviceBadge">No Device</span>
+              </div>
+
+              <div class="cmd-grid">
+                <button class="cmd-tile danger" data-cmd="LOCK">
+                  <i data-lucide="lock"></i>
+                  <div>
+                    <strong>Lock Device</strong>
+                    <span>Enforce lockscreen immediately</span>
+                  </div>
+                </button>
+                <button class="cmd-tile warn" data-cmd="SIREN">
+                  <i data-lucide="volume-2"></i>
+                  <div>
+                    <strong>Trigger Siren</strong>
+                    <span>Sound high-volume alarm</span>
+                  </div>
+                </button>
+                <button class="cmd-tile neutral" data-cmd="STOP">
+                  <i data-lucide="volume-x"></i>
+                  <div>
+                    <strong>Stop Siren</strong>
+                    <span>Silence active alarm</span>
+                  </div>
+                </button>
+                <button class="cmd-tile info" data-cmd="LOCATE">
+                  <i data-lucide="crosshair"></i>
+                  <div>
+                    <strong>Force Locate</strong>
+                    <span>Request immediate GPS fix</span>
+                  </div>
+                </button>
+                <button class="cmd-tile purple" data-cmd="CAPTURE">
+                  <i data-lucide="camera"></i>
+                  <div>
+                    <strong>Capture Media</strong>
+                    <span>Take front/back snapshot</span>
+                  </div>
+                </button>
+                <button class="cmd-tile dark" data-cmd="SHUTDOWN">
+                  <i data-lucide="power"></i>
+                  <div>
+                    <strong>Fake Shutdown</strong>
+                    <span>Simulate powered-off screen</span>
+                  </div>
+                </button>
+                <button class="cmd-tile neutral" data-cmd="HIDE">
+                  <i data-lucide="eye-off"></i>
+                  <div>
+                    <strong>Hide App Icon</strong>
+                    <span>Enable stealth launcher mode</span>
+                  </div>
+                </button>
+                <button class="cmd-tile neutral" data-cmd="UNHIDE">
+                  <i data-lucide="eye"></i>
+                  <div>
+                    <strong>Show App Icon</strong>
+                    <span>Restore launcher icon</span>
+                  </div>
+                </button>
+              </div>
+
+              <div class="lost-msg-box">
+                <label class="field-label" for="lostMsgInput">Broadcast Lost Phone Screen Message</label>
+                <div class="lost-msg-row">
+                  <input
+                    type="text"
+                    id="lostMsgInput"
+                    class="text-input"
+                    placeholder="LOST PHONE — Reward if returned. Call +92-300-0000000"
+                  />
+                  <button class="btn-emerald" id="sendMsgCmdBtn">
+                    <i data-lucide="send"></i>
+                    <span>Send Message</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="cmd-feedback" id="cmdStatus"></div>
+            </div>
+
+            <!-- Live Command Queue Status -->
+            <div class="section-card">
+              <div class="section-head">
+                <div>
+                  <h3>Dispatched Command Queue</h3>
+                  <p>Live status of commands synced to Firebase RTDB</p>
+                </div>
+              </div>
+              <div class="command-queue-list" id="commandQueueList">
+                <div class="empty-box">No commands dispatched yet.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- VIEW 4: FIREBASE CONFIGURATION -->
+        <section class="view-section" id="view-config">
+          <div class="section-card config-card">
+            <div class="section-head">
+              <div>
+                <h3>Firebase Realtime Database Settings</h3>
+                <p>Configure your RTDB endpoint, optional auth secret, and sync interval</p>
+              </div>
+              <span class="badge-pill blue">Local Browser Only</span>
+            </div>
+
+            <div class="form-stack">
+              <div class="form-field">
+                <label class="field-label" for="rtdbUrlInput">Firebase RTDB Base URL</label>
+                <input
+                  type="text"
+                  id="rtdbUrlInput"
+                  class="text-input mono"
+                  value="https://stealthapp-50da2-default-rtdb.firebaseio.com"
+                />
+              </div>
+
+              <div class="form-field">
+                <label class="field-label" for="rtdbTokenInput">Firebase Auth Token / Database Secret (Optional)</label>
+                <input
+                  type="password"
+                  id="rtdbTokenInput"
+                  class="text-input mono"
+                  placeholder="Stored strictly in browser localStorage"
+                />
+              </div>
+
+              <div class="form-field">
+                <label class="field-label" for="pollSecInput">Fallback Polling Interval (seconds)</label>
+                <input
+                  type="number"
+                  id="pollSecInput"
+                  class="text-input mono"
+                  min="3"
+                  max="120"
+                  value="8"
+                />
+                <span class="field-hint">
+                  Live SSE streaming runs automatically; fallback polling keeps sync active if SSE is interrupted.
+                </span>
+              </div>
+
+              <div class="form-actions">
+                <button class="btn-emerald" id="saveConfigBtn">
+                  <i data-lucide="save"></i>
+                  <span>Save &amp; Reconnect</span>
+                </button>
+                <span class="save-feedback" id="configSavedFeedback"></span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
   </div>
 
   <script src="app.js"></script>

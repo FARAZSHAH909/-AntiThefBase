@@ -1,82 +1,128 @@
 (() => {
   const DEFAULT_RTDB = "https://stealthapp-50da2-default-rtdb.firebaseio.com";
+  const MIN_VALID_EPOCH_MS = 1577836800000; // Jan 1, 2020 (guards pre-NTP 2008 device timestamps)
+
   const STORAGE_KEYS = {
     url: "at_rtdb_url",
     token: "at_rtdb_token",
     pollSec: "at_poll_sec",
+    device: "at_selected_device",
+    view: "at_active_view",
+    layer: "at_map_layer",
+    range: "at_time_range",
+    follow: "at_follow_live",
+    trail: "at_show_trail",
   };
 
   let config = {
     rtdbUrl: localStorage.getItem(STORAGE_KEYS.url) || DEFAULT_RTDB,
     authToken: localStorage.getItem(STORAGE_KEYS.token) || "",
-    pollSec: Number(localStorage.getItem(STORAGE_KEYS.pollSec)) || 10,
+    pollSec: Math.max(3, Number(localStorage.getItem(STORAGE_KEYS.pollSec)) || 8),
   };
 
   let devicesData = {};
-  let activeDeviceId = "";
-  let activeRange = "all";
-  let filteredHistory = [];
-  let pollTimer = null;
+  let activeDeviceId = localStorage.getItem(STORAGE_KEYS.device) || "";
+  let activeView = localStorage.getItem(STORAGE_KEYS.view) || "tracker";
+  let activeLayer = localStorage.getItem(STORAGE_KEYS.layer) || "hybrid";
+  let activeRange = localStorage.getItem(STORAGE_KEYS.range) || "all";
+  let followLive = localStorage.getItem(STORAGE_KEYS.follow) !== "false";
+  let showTrail = localStorage.getItem(STORAGE_KEYS.trail) !== "false";
 
-  // Map setup (Free Google Maps tile layers + Carto Dark Mode)
-  const tileLayers = {
-    hybrid: L.tileLayer("https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}", {
-      maxZoom: 21,
-      attribution: "Google Hybrid",
-    }),
+  let filteredHistoryAsc = [];
+  let visibleTableLimit = 50;
+  let focusedTimestamp = null;
+  let lastRenderSignature = "";
+  let pollTimer = null;
+  let sseSource = null;
+  let playbackTimer = null;
+  let hasAutoCentered = false;
+  let isManualPlayback = false;
+
+  // Map tile definitions
+  const TILE_LAYERS = {
     streets: L.tileLayer("https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}", {
       maxZoom: 21,
       attribution: "Google Maps",
+    }),
+    dark: L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
+      maxZoom: 20,
+      attribution: "&copy; OpenStreetMap &copy; CARTO",
     }),
     satellite: L.tileLayer("https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}", {
       maxZoom: 21,
       attribution: "Google Satellite",
     }),
-    dark: L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-      maxZoom: 20,
-      attribution: "CartoDB Dark",
+    hybrid: L.tileLayer("https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}", {
+      maxZoom: 21,
+      attribution: "Google Hybrid",
     }),
   };
 
+  const initialLayer = TILE_LAYERS[activeLayer] || TILE_LAYERS.hybrid;
   const map = L.map("map", {
     center: [24.8607, 67.0011],
     zoom: 12,
-    zoomControl: false,
-    layers: [tileLayers.hybrid],
+    zoomControl: true,
+    layers: [initialLayer],
   });
-  L.control.zoom({ position: "bottomright" }).addTo(map);
 
-  let currentBaseLayer = tileLayers.hybrid;
-  let routeLine = L.polyline([], { color: "#38bdf8", weight: 4, opacity: 0.9 }).addTo(map);
-  let historyMarkersLayer = L.layerGroup().addTo(map);
-  let liveMarker = null;
-  let accuracyCircle = null;
+  let currentBaseLayer = initialLayer;
+  const overlaysGroup = L.layerGroup().addTo(map);
   let playbackMarker = null;
-  let playbackTimer = null;
-  let hasAutoFitOnce = false;
 
-  // DOM Elements
-  const elConn = document.getElementById("connStatus");
-  const elDeviceSelect = document.getElementById("deviceSelect");
-  const elHistoryList = document.getElementById("historyList");
-  const elAlertsList = document.getElementById("alertsList");
-  const elCoordsText = document.getElementById("coordsText");
-  const elSlider = document.getElementById("playbackSlider");
-  const elPlayTime = document.getElementById("playbackTime");
-  const elPlayIdx = document.getElementById("playbackIndex");
-  const elCmdStatus = document.getElementById("cmdStatus");
+  // DOM helpers
+  const $ = (id) => document.getElementById(id);
 
-  // Populate config inputs
-  document.getElementById("rtdbUrlInput").value = config.rtdbUrl;
-  document.getElementById("rtdbTokenInput").value = config.authToken;
-  document.getElementById("pollSecInput").value = String(config.pollSec);
+  function escapeHtml(str) {
+    return String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function cleanUrl(u) {
+    return (u || DEFAULT_RTDB).trim().replace(/\/+$/, "");
+  }
 
   function authQuery() {
     return config.authToken ? `?auth=${encodeURIComponent(config.authToken)}` : "";
   }
 
-  function cleanUrl(u) {
-    return (u || DEFAULT_RTDB).trim().replace(/\/+$/, "");
+  function formatFullDateTime(ts) {
+    const num = Number(ts);
+    if (!Number.isFinite(num) || num <= 0) return "Unknown";
+    return new Date(num).toLocaleString([], {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  }
+
+  function formatTimeAgo(ts) {
+    const num = Number(ts);
+    if (!Number.isFinite(num) || num < MIN_VALID_EPOCH_MS) return "Clock unsynced";
+    const diff = Date.now() - num;
+    if (diff < 0) return "Just now";
+    const sec = Math.floor(diff / 1000);
+    if (sec < 60) return `${sec}s ago`;
+    const min = Math.floor(sec / 60);
+    if (min < 60) return `${min}m ago`;
+    const hr = Math.floor(min / 60);
+    if (hr < 24) return `${hr}h ago`;
+    const days = Math.floor(hr / 24);
+    return `${days}d ago`;
+  }
+
+  function formatDuration(ms) {
+    const mins = Math.round(ms / 60000);
+    if (mins < 60) return `${mins} min`;
+    const hrs = Math.floor(mins / 60);
+    return `${hrs}h ${mins % 60}m`;
   }
 
   function haversineMeters(lat1, lon1, lat2, lon2) {
@@ -90,99 +136,91 @@
     return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   }
 
-  function formatTime(ts) {
-    if (!ts) return "Unknown";
-    return new Date(Number(ts)).toLocaleString();
-  }
-
-  function formatDuration(ms) {
-    const mins = Math.round(ms / 60000);
-    if (mins < 60) return `${mins} min`;
-    const hrs = Math.floor(mins / 60);
-    return `${hrs}h ${mins % 60}m`;
-  }
-
-  function normalizePoint(raw, fallbackTs) {
+  function normalizePoint(raw, fallbackKey) {
     if (!raw || typeof raw !== "object") return null;
     const lat = Number(raw.lat ?? raw.latitude);
     const lng = Number(raw.lng ?? raw.longitude);
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+    let ts = Number(raw.timestamp || raw.fix_time || fallbackKey);
+    if (!Number.isFinite(ts) || ts <= 0) ts = Date.now();
+    const isClockValid = ts >= MIN_VALID_EPOCH_MS;
+
     return {
       lat,
       lng,
       accuracy: Number(raw.accuracy_m ?? raw.accuracy ?? 0),
-      provider: raw.provider || "fused",
-      battery: Number(raw.battery_pct ?? -1),
-      network: raw.network || "UNKNOWN",
-      trigger: raw.trigger || "continuous",
-      timestamp: Number(raw.timestamp || fallbackTs || Date.now()),
+      provider: String(raw.provider || "fused"),
+      battery: Number(raw.battery_pct ?? raw.battery ?? -1),
+      network: String(raw.network || "UNKNOWN"),
+      trigger: String(raw.trigger || "continuous"),
+      model: raw.model ? String(raw.model) : null,
+      armed: typeof raw.armed === "boolean" ? raw.armed : null,
+      fakeShutdown: typeof raw.fake_shutdown === "boolean" ? raw.fake_shutdown : null,
+      timestamp: ts,
+      isClockValid,
     };
   }
 
-  async function fetchDevices() {
-    try {
-      const url = `${cleanUrl(config.rtdbUrl)}/antitheft_devices.json${authQuery()}`;
-      const res = await fetch(url);
-      if (!res.ok) {
-        elConn.textContent = `Firebase HTTP ${res.status} (Check Config/Rules)`;
-        return;
+  function setConnectionState(online, label, detail) {
+    const pill = $("liveRtdbPill");
+    const pillText = $("livePillText");
+    const sideBadge = $("sidebarConnBadge");
+    const kpiConn = $("kpiConnState");
+    const notice = $("noticeBanner");
+
+    if (online) {
+      pill.classList.remove("offline");
+      pillText.textContent = label || "LIVE RTDB";
+      sideBadge.className = "status-pill live";
+      sideBadge.textContent = "LIVE";
+      kpiConn.textContent = label || "Live Connected";
+      kpiConn.className = "metric-value emerald-text";
+      notice.hidden = true;
+    } else {
+      pill.classList.add("offline");
+      pillText.textContent = label || "OFFLINE";
+      sideBadge.className = "status-pill warn";
+      sideBadge.textContent = "RETRY";
+      kpiConn.textContent = label || "Reconnecting...";
+      kpiConn.className = "metric-value";
+      if (detail) {
+        $("noticeText").textContent = detail;
+        notice.hidden = false;
       }
-      const data = await res.json();
-      if (!data || typeof data !== "object") {
-        elConn.textContent = "Connected — No devices yet";
-        devicesData = {};
-        elDeviceSelect.innerHTML = `<option value="">No devices found</option>`;
-        return;
-      }
-
-      devicesData = data;
-      const ids = Object.keys(data);
-      elConn.textContent = `Live • ${ids.length} device(s) • ${new Date().toLocaleTimeString()}`;
-
-      if (!activeDeviceId || !devicesData[activeDeviceId]) {
-        activeDeviceId = ids[0];
-      }
-
-      elDeviceSelect.innerHTML = ids
-        .map((id) => {
-          const model = data[id]?.location?.model || data[id]?.status?.model || "Android";
-          const sel = id === activeDeviceId ? "selected" : "";
-          return `<option value="${id}" ${sel}>${id} (${model})</option>`;
-        })
-        .join("");
-
-      renderActiveDevice();
-    } catch (err) {
-      elConn.textContent = "Offline / Network Error";
     }
   }
 
-  function filterByRange(points) {
-    if (activeRange === "all") return points;
-    const now = Date.now();
-    const ranges = {
-      "1h": 3600e3,
-      "6h": 6 * 3600e3,
-      "24h": 24 * 3600e3,
-      "7d": 7 * 24 * 3600e3,
-    };
-    const cutoff = now - (ranges[activeRange] || 0);
-    return points.filter((p) => p.timestamp >= cutoff);
+  function stopPlayback() {
+    if (playbackTimer) {
+      clearInterval(playbackTimer);
+      playbackTimer = null;
+    }
+    isManualPlayback = false;
+    const playBtn = $("playBtn");
+    if (playBtn) {
+      playBtn.innerHTML = `<i data-lucide="play" id="playIcon"></i>`;
+      lucide.createIcons();
+    }
+    if (playbackMarker) {
+      map.removeLayer(playbackMarker);
+      playbackMarker = null;
+    }
   }
 
   function detectStopPoints(pointsAsc) {
-    // Groups consecutive points within 60m lasting >= 4 minutes
     const stops = [];
-    if (pointsAsc.length < 2) return stops;
-    let anchor = pointsAsc[0];
+    const valid = pointsAsc.filter((p) => p.isClockValid);
+    if (valid.length < 2) return stops;
+
+    let anchor = valid[0];
     let startTs = anchor.timestamp;
     let endTs = anchor.timestamp;
     let count = 1;
 
-    for (let i = 1; i < pointsAsc.length; i++) {
-      const p = pointsAsc[i];
-      const dist = haversineMeters(anchor.lat, anchor.lng, p.lat, p.lng);
-      if (dist <= 60) {
+    for (let i = 1; i < valid.length; i++) {
+      const p = valid[i];
+      if (haversineMeters(anchor.lat, anchor.lng, p.lat, p.lng) <= 60) {
         endTs = p.timestamp;
         count++;
       } else {
@@ -201,250 +239,625 @@
     return stops;
   }
 
-  function renderActiveDevice() {
+  function filterByRange(pointsAsc) {
+    if (activeRange === "all") return pointsAsc;
+    const now = Date.now();
+    const ranges = {
+      "1h": 3600e3,
+      "6h": 6 * 3600e3,
+      "24h": 24 * 3600e3,
+      "7d": 7 * 24 * 3600e3,
+    };
+    const cutoff = now - (ranges[activeRange] || 0);
+    return pointsAsc.filter((p) => p.isClockValid && p.timestamp >= cutoff);
+  }
+
+  function buildPopupHtml(title, point, extraLine) {
+    const gmaps = `https://www.google.com/maps?q=${point.lat},${point.lng}`;
+    return `
+      <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;min-width:205px;color:#0f172a;">
+        <div style="font-weight:700;font-size:13px;color:#059669;margin-bottom:4px;">${escapeHtml(title)}</div>
+        <div style="font-size:11px;color:#334155;">${escapeHtml(formatFullDateTime(point.timestamp))}</div>
+        <div style="font-size:11px;font-family:monospace;margin-top:4px;">${point.lat.toFixed(6)}, ${point.lng.toFixed(6)}</div>
+        <div style="font-size:11px;color:#475569;margin-top:2px;">Acc: ±${Math.round(point.accuracy)}m • ${escapeHtml(point.provider)} • ${escapeHtml(point.network)}</div>
+        ${extraLine ? `<div style="font-size:11px;color:#475569;margin-top:2px;">${escapeHtml(extraLine)}</div>` : ""}
+        <a href="${gmaps}" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin-top:6px;color:#059669;font-weight:600;font-size:11px;text-decoration:underline;">Open in Google Maps &rarr;</a>
+      </div>
+    `;
+  }
+
+  function syncDeviceSelectOptions() {
+    const ids = Object.keys(devicesData);
+    const select = $("deviceSelect");
+
+    if (ids.length === 0) {
+      select.innerHTML = `<option value="">No tracked devices yet</option>`;
+      activeDeviceId = "";
+      return;
+    }
+
+    if (!activeDeviceId || !devicesData[activeDeviceId]) {
+      activeDeviceId = ids[0];
+      localStorage.setItem(STORAGE_KEYS.device, activeDeviceId);
+    }
+
+    const sig = ids.map((id) => `${id}:${devicesData[id]?.location?.model || ""}`).join("|");
+    if (select.dataset.sig !== sig) {
+      select.dataset.sig = sig;
+      select.innerHTML = ids
+        .map((id) => {
+          const model = devicesData[id]?.location?.model || devicesData[id]?.status?.model || "Android";
+          return `<option value="${escapeHtml(id)}">${escapeHtml(model)} (${escapeHtml(id)})</option>`;
+        })
+        .join("");
+    }
+    select.value = activeDeviceId;
+  }
+
+  function renderActiveDevice(forceRender = false) {
+    syncDeviceSelectOptions();
     const dev = devicesData[activeDeviceId];
-    if (!dev) return;
+    if (!dev) {
+      $("sidebarDeviceModel").textContent = "No device online";
+      $("ctrlDeviceBadge").textContent = "No Device";
+      return;
+    }
 
     const currentPt = normalizePoint(dev.location);
     const historyMap = new Map();
+
     if (dev.history && typeof dev.history === "object") {
       for (const [k, v] of Object.entries(dev.history)) {
         const pt = normalizePoint(v, k);
         if (pt) historyMap.set(pt.timestamp, pt);
       }
     }
-    if (currentPt) historyMap.set(currentPt.timestamp, currentPt);
+    if (currentPt) {
+      historyMap.set(currentPt.timestamp, currentPt);
+    }
 
+    // Sort chronologically (keep pre-NTP 2008 anomalies at the beginning, valid fixes newest last)
     const allAsc = Array.from(historyMap.values()).sort((a, b) => a.timestamp - b.timestamp);
-    filteredHistory = filterByRange(allAsc);
+    const validAsc = allAsc.filter((p) => p.isClockValid);
+    const latestValid = validAsc[validAsc.length - 1] || currentPt || allAsc[allAsc.length - 1] || null;
+    // Prefer dev.location only if its clock is valid or no valid newer history point exists
+    const latest =
+      currentPt && (currentPt.isClockValid || validAsc.length === 0)
+        ? currentPt
+        : latestValid;
 
-    // Total distance
+    filteredHistoryAsc = filterByRange(allAsc);
+
+    // Alerts
+    const alerts =
+      dev.alerts && typeof dev.alerts === "object"
+        ? Object.entries(dev.alerts)
+            .map(([k, a]) => ({ id: k, ...a, timestamp: Number(a?.timestamp || k || 0) }))
+            .sort((a, b) => b.timestamp - a.timestamp)
+        : [];
+
+    // Commands
+    const commands =
+      dev.commands && typeof dev.commands === "object"
+        ? Object.entries(dev.commands)
+            .map(([k, c]) => ({ id: k, ...c, requested_at: Number(c?.requested_at || 0) }))
+            .sort((a, b) => b.requested_at - a.requested_at)
+        : [];
+
+    // Avoid redundant DOM churn when polling returns identical snapshot
+    const renderSig = JSON.stringify({
+      activeDeviceId,
+      activeRange,
+      followLive,
+      showTrail,
+      focusedTimestamp,
+      visibleTableLimit,
+      latestTs: latest?.timestamp,
+      histLen: filteredHistoryAsc.length,
+      alertLen: alerts.length,
+      cmdSig: commands.slice(0, 10).map((c) => `${c.id}:${c.status}`).join(","),
+    });
+
+    if (!forceRender && renderSig === lastRenderSignature) {
+      $("lastSyncFooter").textContent = `Synced ${new Date().toLocaleTimeString()}`;
+      return;
+    }
+    lastRenderSignature = renderSig;
+
+    // Update sidebar & header badges
+    const devModel = latest?.model || currentPt?.model || dev.status?.model || activeDeviceId;
+    const batVal = latest && latest.battery >= 0 ? `${latest.battery}%` : `${dev.status?.battery_pct ?? "--"}%`;
+    const armedVal = currentPt?.armed === true ? "YES" : currentPt?.armed === false ? "NO" : "--";
+
+    $("sidebarDeviceModel").textContent = `${devModel}`;
+    $("sidebarBattery").textContent = `Bat: ${batVal}`;
+    $("sidebarArmed").textContent = `Armed: ${armedVal}`;
+    $("ctrlDeviceBadge").textContent = `${devModel} (${activeDeviceId.slice(0, 10)})`;
+    $("lastSyncFooter").textContent = `Synced ${new Date().toLocaleTimeString()}`;
+
+    const navBadge = $("navAlertsBadge");
+    if (alerts.length > 0) {
+      navBadge.textContent = String(alerts.length);
+      navBadge.hidden = false;
+    } else {
+      navBadge.hidden = true;
+    }
+
+    // Distance calculation on valid points
     let totalMeters = 0;
-    for (let i = 1; i < filteredHistory.length; i++) {
+    const distSource = filteredHistoryAsc.filter((p) => p.isClockValid);
+    for (let i = 1; i < distSource.length; i++) {
       totalMeters += haversineMeters(
-        filteredHistory[i - 1].lat,
-        filteredHistory[i - 1].lng,
-        filteredHistory[i].lat,
-        filteredHistory[i].lng
+        distSource[i - 1].lat,
+        distSource[i - 1].lng,
+        distSource[i].lat,
+        distSource[i].lng
       );
     }
 
-    // Update Stats
-    const latest = currentPt || filteredHistory[filteredHistory.length - 1] || null;
-    document.getElementById("statBattery").textContent =
-      latest && latest.battery >= 0 ? `${latest.battery}%` : `${dev.status?.battery_pct ?? "--"}%`;
-    document.getElementById("statNetwork").textContent =
-      latest?.network || dev.status?.network || "--";
-    document.getElementById("statDistance").textContent = `${(totalMeters / 1000).toFixed(2)} km`;
-    document.getElementById("statPoints").textContent = String(filteredHistory.length);
-
+    // Top 4 KPI Cards
+    $("kpiBatteryNet").textContent = `Battery ${batVal} • ${latest?.network || "--"}`;
     if (latest) {
-      elCoordsText.textContent = `${latest.lat.toFixed(5)}, ${latest.lng.toFixed(5)} (±${Math.round(latest.accuracy)}m)`;
+      $("kpiCoords").textContent = `${latest.lat.toFixed(5)}, ${latest.lng.toFixed(5)}`;
+      $("kpiAccuracy").textContent = `Accuracy: ±${Math.round(latest.accuracy)} m (${latest.provider})`;
+      $("kpiLastUpdate").textContent = formatTimeAgo(latest.timestamp);
+      $("kpiTriggerType").textContent = `Trigger: ${latest.trigger} • ${formatFullDateTime(latest.timestamp)}`;
+    } else {
+      $("kpiCoords").textContent = "Waiting for GPS";
+      $("kpiAccuracy").textContent = "Accuracy: --";
+      $("kpiLastUpdate").textContent = "No signal";
+      $("kpiTriggerType").textContent = "Trigger: --";
+    }
+    $("kpiTrailStats").textContent = `${filteredHistoryAsc.length} pts • ${(totalMeters / 1000).toFixed(2)} km`;
+    $("kpiAlertCount").textContent = `${alerts.length} security alert(s)`;
+
+    // Render Map Overlays (Matches Stealth LiveMap.jsx)
+    overlaysGroup.clearLayers();
+
+    if (showTrail && filteredHistoryAsc.length > 0) {
+      const polylineCoords = distSource.length > 0
+        ? distSource.map((p) => [p.lat, p.lng])
+        : filteredHistoryAsc.map((p) => [p.lat, p.lng]);
+
+      if (polylineCoords.length > 1) {
+        L.polyline(polylineCoords, {
+          color: "#10b981",
+          weight: 3.5,
+          opacity: 0.85,
+          dashArray: "6 6",
+        }).addTo(overlaysGroup);
+      }
+
+      // Breadcrumb waypoints (downsample if > 150 so map stays 60fps)
+      const step = Math.max(1, Math.floor(filteredHistoryAsc.length / 120));
+      filteredHistoryAsc.forEach((pt, idx) => {
+        const isLatest = latest && pt.timestamp === latest.timestamp;
+        if (isLatest) return;
+        const isFocused = focusedTimestamp && focusedTimestamp === pt.timestamp;
+        if (!isFocused && idx % step !== 0) return;
+
+        const pin = L.circleMarker([pt.lat, pt.lng], {
+          radius: isFocused ? 8 : 4.5,
+          color: isFocused ? "#f59e0b" : "#10b981",
+          fillColor: isFocused ? "#fbbf24" : "#065f46",
+          fillOpacity: 0.9,
+          weight: 2,
+        }).addTo(overlaysGroup);
+
+        pin.bindPopup(buildPopupHtml(`Waypoint #${idx + 1}`, pt, `Battery: ${pt.battery}% | Trigger: ${pt.trigger}`));
+        if (isFocused) pin.openPopup();
+      });
+
+      // Stop points (amber stationary markers)
+      detectStopPoints(filteredHistoryAsc).forEach((s) => {
+        const stopPin = L.circleMarker([s.lat, s.lng], {
+          radius: 7,
+          color: "#f59e0b",
+          fillColor: "#fbbf24",
+          fillOpacity: 0.8,
+          weight: 2,
+        }).addTo(overlaysGroup);
+
+        stopPin.bindPopup(
+          buildPopupHtml(
+            `Stopped (${formatDuration(s.durationMs)})`,
+            s,
+            `From ${formatFullDateTime(s.startTs)} to ${formatFullDateTime(s.endTs)}`
+          )
+        );
+      });
     }
 
-    // Route Polyline & Markers
-    const latLngs = filteredHistory.map((p) => [p.lat, p.lng]);
-    routeLine.setLatLngs(latLngs);
-    historyMarkersLayer.clearLayers();
-
-    // Stop / Stay point pins
-    const stops = detectStopPoints(filteredHistory);
-    stops.forEach((s) => {
-      L.circleMarker([s.lat, s.lng], {
-        radius: 8,
-        color: "#f59e0b",
-        fillColor: "#fbbf24",
-        fillOpacity: 0.75,
-        weight: 2,
-      })
-        .bindPopup(
-          `<b>Stopped Here (${formatDuration(s.durationMs)})</b><br>From: ${formatTime(s.startTs)}<br>To: ${formatTime(s.endTs)}<br><a href="https://maps.google.com/?q=${s.lat},${s.lng}" target="_blank">Open in Google Maps</a>`
-        )
-        .addTo(historyMarkersLayer);
-    });
-
-    // Live pulsing marker
+    // Live pulsing radar marker + accuracy halo
     if (latest) {
-      if (liveMarker) map.removeLayer(liveMarker);
-      if (accuracyCircle) map.removeLayer(accuracyCircle);
-
-      liveMarker = L.marker([latest.lat, latest.lng], {
-        icon: L.divIcon({ className: "pulse-marker", iconSize: [18, 18], iconAnchor: [9, 9] }),
-      })
-        .bindPopup(
-          `<b>${activeDeviceId} (LIVE)</b><br>${latest.lat.toFixed(6)}, ${latest.lng.toFixed(6)}<br>Battery: ${latest.battery}% | ${latest.network}<br>Trigger: ${latest.trigger}<br>Time: ${formatTime(latest.timestamp)}<br><a href="https://maps.google.com/?q=${latest.lat},${latest.lng}" target="_blank">Open in Google Maps</a>`
-        )
-        .addTo(map);
-
       if (latest.accuracy > 0) {
-        accuracyCircle = L.circle([latest.lat, latest.lng], {
-          radius: latest.accuracy,
+        L.circle([latest.lat, latest.lng], {
+          radius: Math.min(latest.accuracy, 500),
           color: "#10b981",
           fillColor: "#10b981",
-          fillOpacity: 0.12,
-          weight: 1,
-        }).addTo(map);
+          fillOpacity: 0.14,
+          weight: 1.5,
+        }).addTo(overlaysGroup);
       }
 
-      if (!hasAutoFitOnce) {
-        fitRouteBounds();
-        hasAutoFitOnce = true;
+      const liveIcon = L.divIcon({
+        className: "stealth-live-marker",
+        html: `
+          <div style="position:relative;width:28px;height:28px;display:flex;align-items:center;justify-content:center;">
+            <span style="position:absolute;width:28px;height:28px;border-radius:9999px;background:rgba(16,185,129,0.35);animation:stealthPulsePing 1.6s cubic-bezier(0,0,0.2,1) infinite;"></span>
+            <span style="position:relative;width:14px;height:14px;border-radius:9999px;background:#10b981;border:3px solid #ffffff;box-shadow:0 2px 8px rgba(0,0,0,0.45);"></span>
+          </div>
+        `,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+      });
+
+      const liveMarker = L.marker([latest.lat, latest.lng], { icon: liveIcon }).addTo(overlaysGroup);
+      liveMarker.bindPopup(
+        buildPopupHtml(
+          `Live Location (${devModel})`,
+          latest,
+          `Battery: ${batVal} • Trigger: ${latest.trigger}`
+        )
+      );
+
+      if ((followLive && !isManualPlayback && !focusedTimestamp) || !hasAutoCentered) {
+        hasAutoCentered = true;
+        map.setView([latest.lat, latest.lng], Math.max(map.getZoom(), 16), { animate: true });
       }
     }
 
-    // Update Playback Slider
-    elSlider.max = String(Math.max(0, filteredHistory.length - 1));
-    elSlider.value = String(Math.max(0, filteredHistory.length - 1));
-    elPlayIdx.textContent = filteredHistory.length
-      ? `${filteredHistory.length} / ${filteredHistory.length}`
-      : "0 / 0";
-    elPlayTime.textContent = latest ? formatTime(latest.timestamp) : "No points";
+    // Update playback slider only when not actively playing
+    if (!playbackTimer) {
+      const maxIdx = Math.max(0, filteredHistoryAsc.length - 1);
+      $("playbackSlider").max = String(maxIdx);
+      if (!isManualPlayback) {
+        $("playbackSlider").value = String(maxIdx);
+        $("playbackIndex").textContent = filteredHistoryAsc.length
+          ? `${filteredHistoryAsc.length} / ${filteredHistoryAsc.length}`
+          : "0 / 0";
+        $("playbackTime").textContent = latest
+          ? `${formatFullDateTime(latest.timestamp)} • ${latest.trigger}`
+          : "No points";
+      }
+    }
 
-    // Render History List (newest first)
-    const rev = [...filteredHistory].reverse().slice(0, 120);
-    if (rev.length === 0) {
-      elHistoryList.innerHTML = `<div class="empty-state">No location fixes in selected range.</div>`;
+    // Render Movement History Table (Newest First, windowed to avoid UI lag)
+    const newestFirst = [...filteredHistoryAsc].reverse();
+    const visibleRows = newestFirst.slice(0, visibleTableLimit);
+    $("historyTableCount").textContent = `Showing ${visibleRows.length} of ${newestFirst.length} points`;
+    $("loadMoreHistoryBtn").hidden = visibleRows.length >= newestFirst.length;
+
+    const tbody = $("historyTableBody");
+    if (visibleRows.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">No location fixes in selected time range.</td></tr>`;
     } else {
-      elHistoryList.innerHTML = rev
-        .map(
-          (p) => `
-        <div class="item-card" data-lat="${p.lat}" data-lng="${p.lng}">
-          <div class="item-top">
-            <span>${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}</span>
-            <span class="badge">${p.trigger}</span>
-          </div>
-          <div class="item-sub">${formatTime(p.timestamp)} • Bat ${p.battery}% • ${p.network}</div>
-        </div>`
-        )
+      tbody.innerHTML = visibleRows
+        .map((pt, idx) => {
+          const isCurrent = latest && pt.timestamp === latest.timestamp;
+          const isFocused = focusedTimestamp === pt.timestamp;
+          const gmapsHref = `https://www.google.com/maps?q=${pt.lat},${pt.lng}`;
+          return `
+            <tr class="${isFocused ? "row-focused" : isCurrent ? "row-current" : ""}">
+              <td>
+                <div class="cell-main">
+                  ${isCurrent ? `<span class="live-tag">LIVE</span>` : ""}
+                  ${!pt.isClockValid ? `<span class="warn-tag">PRE-NTP</span>` : ""}
+                  ${escapeHtml(formatFullDateTime(pt.timestamp))}
+                </div>
+                <div class="cell-sub">${escapeHtml(formatTimeAgo(pt.timestamp))}</div>
+              </td>
+              <td class="mono" style="color:#6ee7b7;">${pt.lat.toFixed(6)}, ${pt.lng.toFixed(6)}</td>
+              <td>
+                <div class="cell-main" style="text-transform:uppercase;font-size:11px;">${escapeHtml(pt.trigger)}</div>
+                <div class="cell-sub">${escapeHtml(pt.provider)}</div>
+              </td>
+              <td>
+                <div class="cell-main">${pt.battery >= 0 ? `${pt.battery}%` : "--"}</div>
+                <div class="cell-sub">${escapeHtml(pt.network)}</div>
+              </td>
+              <td class="mono">±${Math.round(pt.accuracy)} m</td>
+              <td class="action-cell">
+                <button class="table-btn focus-row-btn" data-ts="${pt.timestamp}" data-lat="${pt.lat}" data-lng="${pt.lng}">Focus on Map</button>
+                <a class="table-btn gmaps" href="${gmapsHref}" target="_blank" rel="noopener noreferrer">Google Maps</a>
+              </td>
+            </tr>
+          `;
+        })
         .join("");
 
-      elHistoryList.querySelectorAll(".item-card").forEach((card) => {
-        card.addEventListener("click", () => {
-          map.flyTo([Number(card.dataset.lat), Number(card.dataset.lng)], 17);
+      tbody.querySelectorAll(".focus-row-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          followLive = false;
+          localStorage.setItem(STORAGE_KEYS.follow, "false");
+          $("toggleFollowBtn").classList.remove("active");
+          focusedTimestamp = Number(btn.dataset.ts);
+          const lat = Number(btn.dataset.lat);
+          const lng = Number(btn.dataset.lng);
+          renderActiveDevice(true);
+          map.setView([lat, lng], 18, { animate: true });
+          const pane = document.querySelector(".content-pane");
+          if (pane) pane.scrollTo({ top: 0, behavior: "smooth" });
         });
       });
     }
 
-    // Render Alerts Feed
-    const alerts = dev.alerts && typeof dev.alerts === "object"
-      ? Object.values(dev.alerts).sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0))
-      : [];
-
+    // Render Intruder & Security Alerts
+    $("alertsSummaryBadge").textContent = `${alerts.length} Total Alerts`;
+    const alertsContainer = $("alertsList");
     if (alerts.length === 0) {
-      elAlertsList.innerHTML = `<div class="empty-state">No security alerts recorded yet.</div>`;
+      alertsContainer.innerHTML = `<div class="empty-box">No security alerts recorded for this device yet.</div>`;
     } else {
-      elAlertsList.innerHTML = alerts
-        .map(
-          (a) => `
-        <div class="item-card alert-card" data-lat="${a.lat ?? ""}" data-lng="${a.lng ?? ""}">
-          <div class="item-top">
-            <span>${a.type || "ALERT"}</span>
-            <span class="badge alert">${a.battery_pct ?? "--"}%</span>
-          </div>
-          <div class="item-sub">${a.details || ""}<br>${formatTime(a.timestamp)}</div>
-        </div>`
-        )
+      alertsContainer.innerHTML = alerts
+        .map((a) => {
+          const hasCoords = Number.isFinite(Number(a.lat)) && Number.isFinite(Number(a.lng)) && Number(a.lat) !== 0;
+          const gmaps = hasCoords ? `https://www.google.com/maps?q=${Number(a.lat)},${Number(a.lng)}` : "";
+          return `
+            <div class="alert-card">
+              <div class="alert-card-top">
+                <span class="alert-type">${escapeHtml(a.type || "SECURITY ALERT")}</span>
+                <span class="alert-bat">Bat ${a.battery_pct ?? "--"}%</span>
+              </div>
+              <div class="alert-details">${escapeHtml(a.details || "Suspicious security trigger detected")}</div>
+              <div class="alert-meta">${escapeHtml(formatFullDateTime(a.timestamp))} (${escapeHtml(formatTimeAgo(a.timestamp))})</div>
+              ${hasCoords ? `
+                <div class="alert-actions">
+                  <button class="table-btn alert-map-btn" data-lat="${Number(a.lat)}" data-lng="${Number(a.lng)}" data-details="${escapeHtml(a.details || a.type)}">Show on Map</button>
+                  <a class="table-btn gmaps" href="${gmaps}" target="_blank" rel="noopener noreferrer">Google Maps</a>
+                </div>
+              ` : ""}
+            </div>
+          `;
+        })
         .join("");
 
-      elAlertsList.querySelectorAll(".alert-card").forEach((card) => {
-        card.addEventListener("click", () => {
-          const lat = Number(card.dataset.lat);
-          const lng = Number(card.dataset.lng);
-          if (Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0) {
-            map.flyTo([lat, lng], 18);
-          }
+      alertsContainer.querySelectorAll(".alert-map-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const lat = Number(btn.dataset.lat);
+          const lng = Number(btn.dataset.lng);
+          switchView("tracker");
+          followLive = false;
+          localStorage.setItem(STORAGE_KEYS.follow, "false");
+          $("toggleFollowBtn").classList.remove("active");
+          setTimeout(() => {
+            map.invalidateSize();
+            map.setView([lat, lng], 18, { animate: true });
+            L.popup()
+              .setLatLng([lat, lng])
+              .setContent(`<div style="color:#0f172a;font-size:12px;"><b>Alert Location</b><br>${escapeHtml(btn.dataset.details)}</div>`)
+              .openOn(map);
+          }, 120);
         });
       });
+    }
+
+    // Render Dispatched Commands Queue
+    const cmdContainer = $("commandQueueList");
+    if (commands.length === 0) {
+      cmdContainer.innerHTML = `<div class="empty-box">No remote commands dispatched to this device yet.</div>`;
+    } else {
+      cmdContainer.innerHTML = commands
+        .slice(0, 25)
+        .map((c) => {
+          const st = String(c.status || "pending").toLowerCase();
+          const isDone = st === "executed" || st === "done" || st === "completed";
+          return `
+            <div class="queue-item">
+              <div>
+                <div class="queue-action">${escapeHtml(c.action || "UNKNOWN")}</div>
+                <div class="queue-time">${escapeHtml(formatFullDateTime(c.requested_at))}</div>
+              </div>
+              <span class="queue-status ${isDone ? "done" : ""}">${escapeHtml(st)}</span>
+            </div>
+          `;
+        })
+        .join("");
     }
   }
 
+  async function fetchDevices(showSpinner = false) {
+    const icon = $("refreshIcon");
+    if (showSpinner && icon) icon.classList.add("spin");
+    try {
+      const url = `${cleanUrl(config.rtdbUrl)}/antitheft_devices.json${authQuery()}`;
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) {
+        setConnectionState(false, `HTTP ${res.status}`, `Firebase RTDB returned HTTP ${res.status}. Verify Auth Token in Config.`);
+        return;
+      }
+      const data = await res.json();
+      if (!data || typeof data !== "object") {
+        devicesData = {};
+        setConnectionState(true, "LIVE RTDB", null);
+        renderActiveDevice(true);
+        return;
+      }
+      devicesData = data;
+      setConnectionState(true, sseSource ? "LIVE STREAM" : "LIVE RTDB", null);
+      renderActiveDevice();
+    } catch (err) {
+      setConnectionState(false, "OFFLINE", "Unable to reach Firebase RTDB. Retrying automatically...");
+    } finally {
+      if (icon) icon.classList.remove("spin");
+    }
+  }
+
+  function startRealtimeStream() {
+    if (sseSource) {
+      try { sseSource.close(); } catch {}
+      sseSource = null;
+    }
+
+    if (typeof EventSource === "undefined") return;
+
+    try {
+      const streamUrl = `${cleanUrl(config.rtdbUrl)}/antitheft_devices.json${authQuery()}`;
+      sseSource = new EventSource(streamUrl);
+
+      const handleEvent = (ev) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          if (!payload || typeof payload !== "object") return;
+          const { path, data } = payload;
+
+          if (path === "/" && data && typeof data === "object") {
+            devicesData = data;
+            setConnectionState(true, "LIVE STREAM", null);
+            renderActiveDevice();
+          } else if (path && path.startsWith("/")) {
+            // Apply incremental RTDB patch cleanly by refreshing snapshot or mutating path
+            applyRtdbPatch(path, data);
+            setConnectionState(true, "LIVE STREAM", null);
+            renderActiveDevice();
+          }
+        } catch {}
+      };
+
+      sseSource.addEventListener("put", handleEvent);
+      sseSource.addEventListener("patch", handleEvent);
+      let sseFailures = 0;
+      sseSource.onerror = () => {
+        sseFailures++;
+        if (sseFailures >= 3) {
+          try { sseSource.close(); } catch {}
+          sseSource = null;
+        }
+      };
+    } catch {
+      sseSource = null;
+    }
+  }
+
+  function applyRtdbPatch(path, value) {
+    const segments = path.split("/").filter(Boolean);
+    if (segments.length === 0) return;
+    let cursor = devicesData;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const seg = segments[i];
+      if (!cursor[seg] || typeof cursor[seg] !== "object") {
+        if (value === null) return;
+        cursor[seg] = {};
+      }
+      cursor = cursor[seg];
+    }
+    const leaf = segments[segments.length - 1];
+    if (value === null) {
+      delete cursor[leaf];
+    } else {
+      cursor[leaf] = value;
+    }
+  }
+
+  function startSyncEngine() {
+    if (pollTimer) clearInterval(pollTimer);
+    fetchDevices(true);
+    startRealtimeStream();
+    pollTimer = setInterval(() => fetchDevices(false), Math.max(3, config.pollSec) * 1000);
+  }
+
   function fitRouteBounds() {
-    if (filteredHistory.length > 1) {
-      map.fitBounds(routeLine.getBounds(), { padding: [50, 50] });
-    } else if (filteredHistory.length === 1) {
-      map.flyTo([filteredHistory[0].lat, filteredHistory[0].lng], 16);
+    if (filteredHistoryAsc.length > 1) {
+      const valid = filteredHistoryAsc.filter((p) => p.isClockValid);
+      const pts = (valid.length > 1 ? valid : filteredHistoryAsc).map((p) => [p.lat, p.lng]);
+      map.fitBounds(L.latLngBounds(pts), { padding: [45, 45] });
+    } else if (filteredHistoryAsc.length === 1) {
+      map.setView([filteredHistoryAsc[0].lat, filteredHistoryAsc[0].lng], 16, { animate: true });
     }
   }
 
   function movePlaybackTo(idx) {
-    if (!filteredHistory.length) return;
-    const clamped = Math.max(0, Math.min(filteredHistory.length - 1, idx));
-    const p = filteredHistory[clamped];
-    elSlider.value = String(clamped);
-    elPlayIdx.textContent = `${clamped + 1} / ${filteredHistory.length}`;
-    elPlayTime.textContent = `${formatTime(p.timestamp)} • ${p.trigger}`;
+    if (!filteredHistoryAsc.length) return;
+    isManualPlayback = true;
+    const clamped = Math.max(0, Math.min(filteredHistoryAsc.length - 1, idx));
+    const p = filteredHistoryAsc[clamped];
+    $("playbackSlider").value = String(clamped);
+    $("playbackIndex").textContent = `${clamped + 1} / ${filteredHistoryAsc.length}`;
+    $("playbackTime").textContent = `${formatFullDateTime(p.timestamp)} • ${p.trigger}`;
 
     if (playbackMarker) {
       playbackMarker.setLatLng([p.lat, p.lng]);
     } else {
       playbackMarker = L.marker([p.lat, p.lng], {
-        icon: L.divIcon({ className: "playback-marker", iconSize: [14, 14], iconAnchor: [7, 7] }),
+        icon: L.divIcon({
+          className: "stealth-playback-marker",
+          html: `<div style="width:14px;height:14px;border-radius:9999px;background:#38bdf8;border:2px solid #ffffff;box-shadow:0 0 12px #38bdf8;"></div>`,
+          iconSize: [14, 14],
+          iconAnchor: [7, 7],
+        }),
       }).addTo(map);
     }
     map.panTo([p.lat, p.lng], { animate: true, duration: 0.25 });
   }
 
   function togglePlayback() {
-    const icon = document.getElementById("playIcon");
+    const playBtn = $("playBtn");
     if (playbackTimer) {
       clearInterval(playbackTimer);
       playbackTimer = null;
-      icon.setAttribute("data-lucide", "play");
-      lucide.createIcons();
+      if (playBtn) {
+        playBtn.innerHTML = `<i data-lucide="play" id="playIcon"></i>`;
+        lucide.createIcons();
+      }
       return;
     }
-    if (!filteredHistory.length) return;
-    let idx = Number(elSlider.value);
-    if (idx >= filteredHistory.length - 1) idx = 0;
+    if (!filteredHistoryAsc.length) return;
+    let idx = Number($("playbackSlider").value);
+    if (idx >= filteredHistoryAsc.length - 1) idx = 0;
 
-    const speed = Number(document.getElementById("speedSelect").value) || 450;
-    icon.setAttribute("data-lucide", "pause");
-    lucide.createIcons();
+    const speed = Number($("speedSelect").value) || 450;
+    if (playBtn) {
+      playBtn.innerHTML = `<i data-lucide="pause" id="playIcon"></i>`;
+      lucide.createIcons();
+    }
 
     playbackTimer = setInterval(() => {
       movePlaybackTo(idx);
       idx++;
-      if (idx >= filteredHistory.length) {
+      if (idx >= filteredHistoryAsc.length) {
         clearInterval(playbackTimer);
         playbackTimer = null;
-        icon.setAttribute("data-lucide", "play");
-        lucide.createIcons();
+        if (playBtn) {
+          playBtn.innerHTML = `<i data-lucide="play" id="playIcon"></i>`;
+          lucide.createIcons();
+        }
       }
     }, speed);
   }
 
   async function sendRemoteCommand(actionStr) {
     if (!activeDeviceId) {
-      elCmdStatus.textContent = "Select a device first.";
+      $("cmdStatus").textContent = "Select a device first.";
       return;
     }
     try {
       const cmdId = `web_${Date.now()}`;
-      const url = `${cleanUrl(config.rtdbUrl)}/antitheft_devices/${activeDeviceId}/commands/${cmdId}.json${authQuery()}`;
+      const url = `${cleanUrl(config.rtdbUrl)}/antitheft_devices/${encodeURIComponent(activeDeviceId)}/commands/${cmdId}.json${authQuery()}`;
+      const payload = {
+        action: actionStr,
+        status: "pending",
+        requested_at: Date.now(),
+        source: "web_map",
+      };
       const res = await fetch(url, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: actionStr,
-          status: "pending",
-          requested_at: Date.now(),
-          source: "web_map",
-        }),
+        body: JSON.stringify(payload),
       });
       if (res.ok) {
-        elCmdStatus.textContent = `Sent "${actionStr}" → waiting for phone pickup.`;
+        $("cmdStatus").textContent = `Dispatched "${actionStr}" → awaiting device pickup.`;
+        fetchDevices(false);
       } else {
-        elCmdStatus.textContent = `Failed (HTTP ${res.status}). Check Firebase auth/rules.`;
+        $("cmdStatus").textContent = `Failed (HTTP ${res.status}). Check Firebase auth token in Config.`;
       }
     } catch (e) {
-      elCmdStatus.textContent = `Error: ${e.message}`;
+      $("cmdStatus").textContent = `Error: ${e.message}`;
     }
   }
 
   function exportCsv() {
-    if (!filteredHistory.length) return;
+    if (!filteredHistoryAsc.length) return;
     const rows = ["timestamp,iso_time,lat,lng,accuracy_m,battery_pct,network,trigger"];
-    filteredHistory.forEach((p) => {
+    filteredHistoryAsc.forEach((p) => {
       rows.push(
         `${p.timestamp},${new Date(p.timestamp).toISOString()},${p.lat},${p.lng},${p.accuracy},${p.battery},${p.network},${p.trigger}`
       );
@@ -456,58 +869,145 @@
     a.click();
   }
 
-  function startPolling() {
-    if (pollTimer) clearInterval(pollTimer);
-    fetchDevices();
-    pollTimer = setInterval(fetchDevices, Math.max(5, config.pollSec) * 1000);
+  function switchView(viewName) {
+    activeView = viewName;
+    localStorage.setItem(STORAGE_KEYS.view, viewName);
+
+    document.querySelectorAll(".nav-item").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.view === viewName);
+    });
+    document.querySelectorAll(".view-section").forEach((sec) => {
+      sec.classList.toggle("active", sec.id === `view-${viewName}`);
+    });
+
+    const titles = {
+      tracker: ["Live GPS Location Tracker", "Real-time Firebase coordinates, route trail reconstruction, and anti-theft telemetry"],
+      alerts: ["Intruder & Security Alerts", "Tamper events, failed unlock snapshots, and unauthorized access logs"],
+      controls: ["Remote Device Command Center", "Send instant lock, siren, capture, and stealth instructions over Firebase RTDB"],
+      config: ["Firebase Configuration", "Configure RTDB endpoint, optional auth secret, and browser sync interval"],
+    };
+    const [t, sub] = titles[viewName] || titles.tracker;
+    $("pageTitle").textContent = t;
+    $("pageSubtitle").textContent = sub;
+
+    // Close mobile sidebar drawer
+    $("sidebar").classList.remove("open");
+    $("sidebarBackdrop").classList.remove("open");
+
+    if (viewName === "tracker") {
+      setTimeout(() => map.invalidateSize(), 100);
+    }
   }
 
+  // Restore saved UI controls
+  $("rtdbUrlInput").value = config.rtdbUrl;
+  $("rtdbTokenInput").value = config.authToken;
+  $("pollSecInput").value = String(config.pollSec);
+
+  document.querySelectorAll("#layerBar .seg-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.layer === activeLayer);
+  });
+  document.querySelectorAll("#rangeChips .seg-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.range === activeRange);
+  });
+  $("toggleTrailBtn").classList.toggle("active", showTrail);
+  $("toggleFollowBtn").classList.toggle("active", followLive);
+
   // Event Listeners
-  elDeviceSelect.addEventListener("change", (e) => {
+  document.querySelectorAll(".nav-item").forEach((btn) => {
+    btn.addEventListener("click", () => switchView(btn.dataset.view));
+  });
+
+  $("openSidebarBtn").addEventListener("click", () => {
+    $("sidebar").classList.add("open");
+    $("sidebarBackdrop").classList.add("open");
+  });
+  const closeDrawer = () => {
+    $("sidebar").classList.remove("open");
+    $("sidebarBackdrop").classList.remove("open");
+  };
+  $("closeSidebarBtn").addEventListener("click", closeDrawer);
+  $("sidebarBackdrop").addEventListener("click", closeDrawer);
+
+  $("deviceSelect").addEventListener("change", (e) => {
     activeDeviceId = e.target.value;
-    hasAutoFitOnce = false;
-    renderActiveDevice();
+    localStorage.setItem(STORAGE_KEYS.device, activeDeviceId);
+    focusedTimestamp = null;
+    hasAutoCentered = false;
+    visibleTableLimit = 50;
+    stopPlayback();
+    renderActiveDevice(true);
   });
 
-  document.getElementById("refreshBtn").addEventListener("click", fetchDevices);
-  document.getElementById("fitRouteBtn").addEventListener("click", fitRouteBounds);
-  document.getElementById("exportCsvBtn").addEventListener("click", exportCsv);
-  document.getElementById("playBtn").addEventListener("click", togglePlayback);
-  elSlider.addEventListener("input", (e) => movePlaybackTo(Number(e.target.value)));
+  $("refreshBtn").addEventListener("click", () => fetchDevices(true));
 
-  document.getElementById("openGmapsBtn").addEventListener("click", () => {
-    const latest = filteredHistory[filteredHistory.length - 1];
-    if (latest) window.open(`https://maps.google.com/?q=${latest.lat},${latest.lng}`, "_blank");
+  $("fetchLiveNowBtn").addEventListener("click", async () => {
+    const btn = $("fetchLiveNowBtn");
+    btn.disabled = true;
+    focusedTimestamp = null;
+    followLive = true;
+    localStorage.setItem(STORAGE_KEYS.follow, "true");
+    $("toggleFollowBtn").classList.add("active");
+    await sendRemoteCommand("LOCATE");
+    await fetchDevices(true);
+    setTimeout(() => { btn.disabled = false; }, 1400);
   });
 
-  document.getElementById("copyCoordsBtn").addEventListener("click", () => {
-    const latest = filteredHistory[filteredHistory.length - 1];
-    if (latest) navigator.clipboard.writeText(`${latest.lat.toFixed(6)}, ${latest.lng.toFixed(6)}`);
+  $("toggleTrailBtn").addEventListener("click", () => {
+    showTrail = !showTrail;
+    localStorage.setItem(STORAGE_KEYS.trail, String(showTrail));
+    $("toggleTrailBtn").classList.toggle("active", showTrail);
+    renderActiveDevice(true);
   });
 
-  document.querySelectorAll(".tab-btn").forEach((btn) => {
+  $("toggleFollowBtn").addEventListener("click", () => {
+    followLive = !followLive;
+    focusedTimestamp = null;
+    isManualPlayback = false;
+    localStorage.setItem(STORAGE_KEYS.follow, String(followLive));
+    $("toggleFollowBtn").classList.toggle("active", followLive);
+    renderActiveDevice(true);
+  });
+
+  $("fitRouteBtn").addEventListener("click", fitRouteBounds);
+  $("exportCsvBtn").addEventListener("click", exportCsv);
+
+  $("openGmapsBtn").addEventListener("click", () => {
+    const dev = devicesData[activeDeviceId];
+    const latest = filteredHistoryAsc[filteredHistoryAsc.length - 1] || normalizePoint(dev?.location);
+    if (latest) window.open(`https://www.google.com/maps?q=${latest.lat},${latest.lng}`, "_blank", "noopener");
+  });
+
+  $("copyCoordsBtn").addEventListener("click", () => {
+    const dev = devicesData[activeDeviceId];
+    const latest = filteredHistoryAsc[filteredHistoryAsc.length - 1] || normalizePoint(dev?.location);
+    if (latest) {
+      navigator.clipboard.writeText(`${latest.lat.toFixed(6)}, ${latest.lng.toFixed(6)}`);
+      $("copyCoordsBtn").style.color = "#34d399";
+      setTimeout(() => { $("copyCoordsBtn").style.color = ""; }, 1200);
+    }
+  });
+
+  document.querySelectorAll("#rangeChips .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-      document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
+      document.querySelectorAll("#rangeChips .seg-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
-      document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+      activeRange = btn.dataset.range;
+      localStorage.setItem(STORAGE_KEYS.range, activeRange);
+      stopPlayback();
+      focusedTimestamp = null;
+      visibleTableLimit = 50;
+      renderActiveDevice(true);
     });
   });
 
-  document.querySelectorAll(".chip").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      document.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
-      chip.classList.add("active");
-      activeRange = chip.dataset.range;
-      renderActiveDevice();
-    });
-  });
-
-  document.querySelectorAll(".layer-btn").forEach((btn) => {
+  document.querySelectorAll("#layerBar .seg-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".layer-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll("#layerBar .seg-btn").forEach((b) => b.classList.remove("active"));
       btn.classList.add("active");
-      const next = tileLayers[btn.dataset.layer];
+      activeLayer = btn.dataset.layer;
+      localStorage.setItem(STORAGE_KEYS.layer, activeLayer);
+      const next = TILE_LAYERS[activeLayer];
       if (next && next !== currentBaseLayer) {
         map.removeLayer(currentBaseLayer);
         next.addTo(map);
@@ -516,32 +1016,37 @@
     });
   });
 
-  document.querySelectorAll(".cmd-btn").forEach((btn) => {
+  $("loadMoreHistoryBtn").addEventListener("click", () => {
+    visibleTableLimit += 50;
+    renderActiveDevice(true);
+  });
+
+  $("playBtn").addEventListener("click", togglePlayback);
+  $("playbackSlider").addEventListener("input", (e) => movePlaybackTo(Number(e.target.value)));
+
+  document.querySelectorAll(".cmd-tile").forEach((btn) => {
     btn.addEventListener("click", () => sendRemoteCommand(btn.dataset.cmd));
   });
 
-  document.getElementById("sendMsgCmdBtn").addEventListener("click", () => {
-    const msg = document.getElementById("lostMsgInput").value.trim();
+  $("sendMsgCmdBtn").addEventListener("click", () => {
+    const msg = $("lostMsgInput").value.trim();
     sendRemoteCommand(msg ? `MESSAGE ${msg}` : "MESSAGE Please return this phone to owner.");
   });
 
-  document.getElementById("saveConfigBtn").addEventListener("click", () => {
-    config.rtdbUrl = cleanUrl(document.getElementById("rtdbUrlInput").value);
-    config.authToken = document.getElementById("rtdbTokenInput").value.trim();
-    config.pollSec = Math.max(5, Number(document.getElementById("pollSecInput").value) || 10);
+  $("saveConfigBtn").addEventListener("click", () => {
+    config.rtdbUrl = cleanUrl($("rtdbUrlInput").value);
+    config.authToken = $("rtdbTokenInput").value.trim();
+    config.pollSec = Math.max(3, Number($("pollSecInput").value) || 8);
     localStorage.setItem(STORAGE_KEYS.url, config.rtdbUrl);
     localStorage.setItem(STORAGE_KEYS.token, config.authToken);
     localStorage.setItem(STORAGE_KEYS.pollSec, String(config.pollSec));
-    startPolling();
+    $("configSavedFeedback").textContent = "Saved! Reconnecting...";
+    setTimeout(() => { $("configSavedFeedback").textContent = ""; }, 2500);
+    startSyncEngine();
   });
 
-  document.getElementById("openSidebarBtn").addEventListener("click", () => {
-    document.getElementById("sidebar").classList.add("open");
-  });
-  document.getElementById("closeSidebarBtn").addEventListener("click", () => {
-    document.getElementById("sidebar").classList.remove("open");
-  });
-
+  // Boot
   lucide.createIcons();
-  startPolling();
+  switchView(activeView);
+  startSyncEngine();
 })();

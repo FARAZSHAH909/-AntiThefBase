@@ -70,7 +70,7 @@
         </button>
         <button class="nav-item" data-view="config">
           <i data-lucide="settings"></i>
-          <span>Firebase Config</span>
+          <span>Config &amp; Alerts</span>
         </button>
       </nav>
 
@@ -189,6 +189,7 @@
             <div class="toolbar-group">
               <!-- Time Range Chips -->
               <div class="segmented-group" id="rangeChips" aria-label="Time range filter">
+                <button class="seg-btn" data-range="current">Current</button>
                 <button class="seg-btn active" data-range="all">All</button>
                 <button class="seg-btn" data-range="1h">1h</button>
                 <button class="seg-btn" data-range="6h">6h</button>
@@ -420,8 +421,77 @@
           </div>
         </section>
 
-        <!-- VIEW 4: FIREBASE CONFIGURATION -->
+        <!-- VIEW 4: FIREBASE & ALERT CONFIGURATION -->
         <section class="view-section" id="view-config">
+          <!-- Card 1: Centralized Alert & Emergency Contact Config (Synced to Phone) -->
+          <div class="section-card config-card">
+            <div class="section-head">
+              <div>
+                <h3>Alert &amp; Emergency Redirect Config</h3>
+                <p>Managed here in your browser &amp; automatically synced to <code>antitheft_devices/&lt;id&gt;/config</code></p>
+              </div>
+              <span class="badge-pill emerald">Synced to Phone</span>
+            </div>
+
+            <div class="form-stack">
+              <div class="form-field">
+                <label class="field-label" for="alertEmailInput">Owner Email (Intruder Photos, Video, Audio &amp; Alerts)</label>
+                <input
+                  type="email"
+                  id="alertEmailInput"
+                  class="text-input"
+                  placeholder="you@gmail.com"
+                />
+              </div>
+
+              <div class="form-field">
+                <label class="field-label" for="alertPhoneInput">Emergency Redirect / Trusted Phone Number</label>
+                <input
+                  type="tel"
+                  id="alertPhoneInput"
+                  class="text-input mono"
+                  placeholder="+923001234567"
+                />
+                <span class="field-hint">
+                  SMS alerts (low battery, SIM swap, remote replies) will be routed to this number.
+                </span>
+              </div>
+
+              <div class="form-field">
+                <label class="field-label" for="alertScriptUrlInput">Google Apps Script URL (Passwordless Email Relay)</label>
+                <input
+                  type="url"
+                  id="alertScriptUrlInput"
+                  class="text-input mono"
+                  placeholder="https://script.google.com/macros/s/.../exec"
+                />
+                <span class="field-hint">
+                  Saved permanently in this browser and synced to your phone's Firebase config (never committed to GitHub).
+                </span>
+              </div>
+
+              <div class="form-field">
+                <label class="field-label" for="alertSmsPinInput">SMS Remote PIN (Optional — enter 4–8 digits to change)</label>
+                <input
+                  type="password"
+                  id="alertSmsPinInput"
+                  class="text-input mono"
+                  inputmode="numeric"
+                  placeholder="Leave blank to keep current PIN"
+                />
+              </div>
+
+              <div class="form-actions">
+                <button class="btn-emerald" id="saveAlertConfigBtn">
+                  <i data-lucide="send"></i>
+                  <span>Save &amp; Sync to Phone</span>
+                </button>
+                <span class="save-feedback" id="alertConfigFeedback"></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 2: Firebase RTDB Connection -->
           <div class="section-card config-card">
             <div class="section-head">
               <div>

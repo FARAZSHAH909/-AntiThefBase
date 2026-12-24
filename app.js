@@ -12,12 +12,18 @@
     range: "at_time_range",
     follow: "at_follow_live",
     trail: "at_show_trail",
+    ownerEmail: "at_owner_email",
+    trustedPhone: "at_trusted_phone",
+    appsScriptUrl: "at_apps_script_url",
   };
 
   let config = {
     rtdbUrl: localStorage.getItem(STORAGE_KEYS.url) || DEFAULT_RTDB,
     authToken: localStorage.getItem(STORAGE_KEYS.token) || "",
     pollSec: Math.max(3, Number(localStorage.getItem(STORAGE_KEYS.pollSec)) || 8),
+    ownerEmail: localStorage.getItem(STORAGE_KEYS.ownerEmail) || "",
+    trustedPhone: localStorage.getItem(STORAGE_KEYS.trustedPhone) || "",
+    appsScriptUrl: localStorage.getItem(STORAGE_KEYS.appsScriptUrl) || "",
   };
 
   let devicesData = {};
@@ -239,7 +245,10 @@
     return stops;
   }
 
-  function filterByRange(pointsAsc) {
+  function filterByRange(pointsAsc, latestPt) {
+    if (activeRange === "current") {
+      return latestPt ? [latestPt] : [];
+    }
     if (activeRange === "all") return pointsAsc;
     const now = Date.now();
     const ranges = {
@@ -326,7 +335,7 @@
         ? currentPt
         : latestValid;
 
-    filteredHistoryAsc = filterByRange(allAsc);
+    filteredHistoryAsc = filterByRange(allAsc, latest);
 
     // Alerts
     const alerts =
@@ -414,7 +423,7 @@
     // Render Map Overlays (Matches Stealth LiveMap.jsx)
     overlaysGroup.clearLayers();
 
-    if (showTrail && filteredHistoryAsc.length > 0) {
+    if (showTrail && activeRange !== "current" && filteredHistoryAsc.length > 0) {
       const polylineCoords = distSource.length > 0
         ? distSource.map((p) => [p.lat, p.lng])
         : filteredHistoryAsc.map((p) => [p.lat, p.lng]);
@@ -675,6 +684,7 @@
       devicesData = data;
       setConnectionState(true, sseSource ? "LIVE STREAM" : "LIVE RTDB", null);
       renderActiveDevice();
+      syncAlertInputsFromDevice();
     } catch (err) {
       setConnectionState(false, "OFFLINE", "Unable to reach Firebase RTDB. Retrying automatically...");
     } finally {
@@ -869,6 +879,77 @@
     a.click();
   }
 
+  function syncAlertInputsFromDevice() {
+    const devCfg = devicesData[activeDeviceId]?.config;
+    if (devCfg && typeof devCfg === "object") {
+      if (devCfg.owner_email && !$("alertEmailInput").value.trim()) {
+        $("alertEmailInput").value = devCfg.owner_email;
+      }
+      if (devCfg.trusted_phone && !$("alertPhoneInput").value.trim()) {
+        $("alertPhoneInput").value = devCfg.trusted_phone;
+      }
+      if (devCfg.apps_script_url && !$("alertScriptUrlInput").value.trim()) {
+        $("alertScriptUrlInput").value = devCfg.apps_script_url;
+      }
+    }
+  }
+
+  async function saveAndSyncAlertConfig() {
+    const email = $("alertEmailInput").value.trim();
+    const phone = $("alertPhoneInput").value.trim();
+    const scriptUrl = $("alertScriptUrlInput").value.trim();
+    const smsPin = $("alertSmsPinInput").value.trim();
+    const fb = $("alertConfigFeedback");
+
+    if (scriptUrl && !scriptUrl.startsWith("https://")) {
+      fb.textContent = "Apps Script URL must start with https://";
+      return;
+    }
+    if (smsPin && !/^\d{4,8}$/.test(smsPin)) {
+      fb.textContent = "SMS PIN must be 4 to 8 digits.";
+      return;
+    }
+
+    // Persist permanently in browser localStorage
+    config.ownerEmail = email;
+    config.trustedPhone = phone;
+    config.appsScriptUrl = scriptUrl;
+    localStorage.setItem(STORAGE_KEYS.ownerEmail, email);
+    localStorage.setItem(STORAGE_KEYS.trustedPhone, phone);
+    localStorage.setItem(STORAGE_KEYS.appsScriptUrl, scriptUrl);
+
+    if (!activeDeviceId) {
+      fb.textContent = "Saved in browser. Select a device to sync.";
+      return;
+    }
+
+    const payload = { updated_at: Date.now() };
+    if (email) payload.owner_email = email;
+    if (phone) payload.trusted_phone = phone;
+    if (scriptUrl) payload.apps_script_url = scriptUrl;
+    if (smsPin) payload.sms_pin = smsPin;
+
+    try {
+      const url = `${cleanUrl(config.rtdbUrl)}/antitheft_devices/${encodeURIComponent(activeDeviceId)}/config.json${authQuery()}`;
+      const res = await fetch(url, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        $("alertSmsPinInput").value = "";
+        if (!devicesData[activeDeviceId].config) devicesData[activeDeviceId].config = {};
+        Object.assign(devicesData[activeDeviceId].config, payload);
+        fb.textContent = "Saved permanently & synced to phone (~20s pickup).";
+        setTimeout(() => { fb.textContent = ""; }, 4000);
+      } else {
+        fb.textContent = `Saved locally; Firebase HTTP ${res.status}. Check auth token.`;
+      }
+    } catch (e) {
+      fb.textContent = `Saved locally; sync error: ${e.message}`;
+    }
+  }
+
   function switchView(viewName) {
     activeView = viewName;
     localStorage.setItem(STORAGE_KEYS.view, viewName);
@@ -884,7 +965,7 @@
       tracker: ["Live GPS Location Tracker", "Real-time Firebase coordinates, route trail reconstruction, and anti-theft telemetry"],
       alerts: ["Intruder & Security Alerts", "Tamper events, failed unlock snapshots, and unauthorized access logs"],
       controls: ["Remote Device Command Center", "Send instant lock, siren, capture, and stealth instructions over Firebase RTDB"],
-      config: ["Firebase Configuration", "Configure RTDB endpoint, optional auth secret, and browser sync interval"],
+      config: ["Config & Alerts", "Control alert email, emergency redirect phone, Apps Script URL, SMS PIN & Firebase RTDB"],
     };
     const [t, sub] = titles[viewName] || titles.tracker;
     $("pageTitle").textContent = t;
@@ -903,6 +984,9 @@
   $("rtdbUrlInput").value = config.rtdbUrl;
   $("rtdbTokenInput").value = config.authToken;
   $("pollSecInput").value = String(config.pollSec);
+  $("alertEmailInput").value = config.ownerEmail;
+  $("alertPhoneInput").value = config.trustedPhone;
+  $("alertScriptUrlInput").value = config.appsScriptUrl;
 
   document.querySelectorAll("#layerBar .seg-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.layer === activeLayer);
@@ -937,6 +1021,7 @@
     visibleTableLimit = 50;
     stopPlayback();
     renderActiveDevice(true);
+    syncAlertInputsFromDevice();
   });
 
   $("refreshBtn").addEventListener("click", () => fetchDevices(true));
@@ -958,6 +1043,7 @@
     localStorage.setItem(STORAGE_KEYS.trail, String(showTrail));
     $("toggleTrailBtn").classList.toggle("active", showTrail);
     renderActiveDevice(true);
+    syncAlertInputsFromDevice();
   });
 
   $("toggleFollowBtn").addEventListener("click", () => {
@@ -967,6 +1053,7 @@
     localStorage.setItem(STORAGE_KEYS.follow, String(followLive));
     $("toggleFollowBtn").classList.toggle("active", followLive);
     renderActiveDevice(true);
+    syncAlertInputsFromDevice();
   });
 
   $("fitRouteBtn").addEventListener("click", fitRouteBounds);
@@ -1019,6 +1106,7 @@
   $("loadMoreHistoryBtn").addEventListener("click", () => {
     visibleTableLimit += 50;
     renderActiveDevice(true);
+    syncAlertInputsFromDevice();
   });
 
   $("playBtn").addEventListener("click", togglePlayback);
@@ -1032,6 +1120,8 @@
     const msg = $("lostMsgInput").value.trim();
     sendRemoteCommand(msg ? `MESSAGE ${msg}` : "MESSAGE Please return this phone to owner.");
   });
+
+  $("saveAlertConfigBtn").addEventListener("click", saveAndSyncAlertConfig);
 
   $("saveConfigBtn").addEventListener("click", () => {
     config.rtdbUrl = cleanUrl($("rtdbUrlInput").value);

@@ -190,10 +190,7 @@
       sideBadge.textContent = "RETRY";
       kpiConn.textContent = label || "Reconnecting...";
       kpiConn.className = "metric-value";
-      if (detail) {
-        $("noticeText").textContent = detail;
-        notice.hidden = false;
-      }
+      notice.hidden = true; // Keep header clean — status is shown in the compact pill
     }
   }
 

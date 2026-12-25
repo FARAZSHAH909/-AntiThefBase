@@ -15,7 +15,31 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <div class="dashboard-shell">
+  <!-- Access Key / Super Admin Gate (Prevents Cross-Device Data Leakage) -->
+  <div id="accessGate" class="access-gate" hidden>
+    <div class="access-card">
+      <div class="access-logo">
+        <i data-lucide="shield-check"></i>
+      </div>
+      <h2>Stealth Anti-Theft Console</h2>
+      <p>Enter your phone's <strong>Secret Pairing Key</strong> (from the app's <em>Log</em> tab) to access only your device — or enter the Super Admin key.</p>
+      <input
+        type="password"
+        id="accessKeyInput"
+        class="text-input mono"
+        placeholder="e.g. K7P9-M2X4"
+        autocomplete="off"
+      />
+      <button class="btn-emerald access-btn" id="unlockConsoleBtn">
+        <i data-lucide="lock"></i>
+        <span>Unlock Console</span>
+      </button>
+      <div class="access-error" id="accessError"></div>
+      <div class="access-hint">Device ID is matched automatically from your key.</div>
+    </div>
+  </div>
+
+  <div class="dashboard-shell" id="dashboardShell">
     <!-- Mobile Drawer Backdrop -->
     <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
 
@@ -117,8 +141,8 @@
         </div>
 
         <div class="header-right">
-          <!-- Device Selector -->
-          <div class="device-select-wrap">
+          <!-- Device Selector (visible to Super Admin only) -->
+          <div class="device-select-wrap" id="deviceSelectWrap">
             <i data-lucide="smartphone"></i>
             <select id="deviceSelect" aria-label="Select tracked device">
               <option value="">Loading devices...</option>
@@ -128,6 +152,11 @@
           <button class="header-action-btn" id="refreshBtn" title="Refresh data now">
             <i data-lucide="refresh-cw" id="refreshIcon"></i>
             <span class="hide-sm">Sync</span>
+          </button>
+
+          <button class="header-action-btn" id="signOutBtn" title="Lock / Sign Out">
+            <i data-lucide="log-out"></i>
+            <span class="hide-sm">Lock</span>
           </button>
         </div>
       </header>

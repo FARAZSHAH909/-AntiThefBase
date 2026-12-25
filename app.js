@@ -15,7 +15,35 @@
     ownerEmail: "at_owner_email",
     trustedPhone: "at_trusted_phone",
     appsScriptUrl: "at_apps_script_url",
+    sessionRole: "at_session_role",
+    sessionDeviceId: "at_session_device_id",
   };
+
+  let sessionRole = localStorage.getItem(STORAGE_KEYS.sessionRole) || ""; // "device" | "admin"
+  let lockedDeviceId = localStorage.getItem(STORAGE_KEYS.sessionDeviceId) || "";
+
+  async function sha256Hex(raw) {
+    const normalized = String(raw || "").trim().toUpperCase().replace(/[-\s]/g, "");
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized));
+    return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function deviceCfgKey(id, field) {
+    return `at_devcfg_${id}_${field}`;
+  }
+
+  function loadDeviceAlertFields() {
+    if (!activeDeviceId) {
+      $("alertEmailInput").value = "";
+      $("alertPhoneInput").value = "";
+      $("alertScriptUrlInput").value = "";
+      return;
+    }
+    const devCfg = devicesData[activeDeviceId]?.config || {};
+    $("alertEmailInput").value = devCfg.owner_email || localStorage.getItem(deviceCfgKey(activeDeviceId, "email")) || "";
+    $("alertPhoneInput").value = devCfg.trusted_phone || localStorage.getItem(deviceCfgKey(activeDeviceId, "phone")) || "";
+    $("alertScriptUrlInput").value = devCfg.apps_script_url || localStorage.getItem(deviceCfgKey(activeDeviceId, "script")) || "";
+  }
 
   let config = {
     rtdbUrl: localStorage.getItem(STORAGE_KEYS.url) || DEFAULT_RTDB,
@@ -282,10 +310,26 @@
   }
 
   function syncDeviceSelectOptions() {
+    const wrap = $("deviceSelectWrap");
+    if (wrap) {
+      wrap.hidden = sessionRole !== "admin";
+    }
+    const select = $("deviceSelect");
+
+    // Strictly isolate non-admin sessions to their single paired phone
+    if (sessionRole === "device") {
+      activeDeviceId = lockedDeviceId;
+      if (devicesData[activeDeviceId]) {
+        const model = devicesData[activeDeviceId]?.location?.model || devicesData[activeDeviceId]?.status?.model || "My Phone";
+        select.innerHTML = `<option value="${escapeHtml(activeDeviceId)}">${escapeHtml(model)}</option>`;
+        select.value = activeDeviceId;
+      }
+      return;
+    }
+
     const ids = Object.keys(devicesData).sort(
       (a, b) => getDeviceLastActivityMs(devicesData[b]) - getDeviceLastActivityMs(devicesData[a])
     );
-    const select = $("deviceSelect");
 
     if (ids.length === 0) {
       select.innerHTML = `<option value="">No tracked devices yet</option>`;
@@ -808,7 +852,10 @@
     const icon = $("refreshIcon");
     if (showSpinner && icon) icon.classList.add("spin");
     try {
-      const url = `${cleanUrl(config.rtdbUrl)}/antitheft_devices.json${authQuery()}`;
+    const path = sessionRole === "device" && lockedDeviceId
+      ? `/antitheft_devices/${encodeURIComponent(lockedDeviceId)}.json`
+      : "/antitheft_devices.json";
+    const url = `${cleanUrl(config.rtdbUrl)}${path}${authQuery()}`;
       const res = await fetch(url, { cache: "no-store" });
       if (!res.ok) {
         setConnectionState(false, `HTTP ${res.status}`, `Firebase RTDB returned HTTP ${res.status}. Verify Auth Token in Config.`);
@@ -821,7 +868,7 @@
         renderActiveDevice(true);
         return;
       }
-      devicesData = data;
+      devicesData = sessionRole === "device" && lockedDeviceId ? { [lockedDeviceId]: data } : data;
       setConnectionState(true, sseSource ? "LIVE STREAM" : "LIVE RTDB", null);
       renderActiveDevice();
       syncAlertInputsFromDevice();
@@ -841,7 +888,10 @@
     if (typeof EventSource === "undefined") return;
 
     try {
-      const streamUrl = `${cleanUrl(config.rtdbUrl)}/antitheft_devices.json${authQuery()}`;
+      const streamPath = sessionRole === "device" && lockedDeviceId
+        ? `/antitheft_devices/${encodeURIComponent(lockedDeviceId)}.json`
+        : "/antitheft_devices.json";
+      const streamUrl = `${cleanUrl(config.rtdbUrl)}${streamPath}${authQuery()}`;
       sseSource = new EventSource(streamUrl);
 
       const handleEvent = (ev) => {
@@ -850,12 +900,20 @@
           if (!payload || typeof payload !== "object") return;
           const { path, data } = payload;
 
-          if (path === "/" && data && typeof data === "object") {
+          if (sessionRole === "device" && lockedDeviceId) {
+            if (path === "/" && data && typeof data === "object") {
+              devicesData = { [lockedDeviceId]: data };
+            } else if (path && path.startsWith("/")) {
+              if (!devicesData[lockedDeviceId]) devicesData[lockedDeviceId] = {};
+              applyRtdbPatch(`/${lockedDeviceId}${path}`, data);
+            }
+            setConnectionState(true, "LIVE STREAM", null);
+            renderActiveDevice();
+          } else if (path === "/" && data && typeof data === "object") {
             devicesData = data;
             setConnectionState(true, "LIVE STREAM", null);
             renderActiveDevice();
           } else if (path && path.startsWith("/")) {
-            // Apply incremental RTDB patch cleanly by refreshing snapshot or mutating path
             applyRtdbPatch(path, data);
             setConnectionState(true, "LIVE STREAM", null);
             renderActiveDevice();
@@ -1020,18 +1078,7 @@
   }
 
   function syncAlertInputsFromDevice() {
-    const devCfg = devicesData[activeDeviceId]?.config;
-    if (devCfg && typeof devCfg === "object") {
-      if (devCfg.owner_email && !$("alertEmailInput").value.trim()) {
-        $("alertEmailInput").value = devCfg.owner_email;
-      }
-      if (devCfg.trusted_phone && !$("alertPhoneInput").value.trim()) {
-        $("alertPhoneInput").value = devCfg.trusted_phone;
-      }
-      if (devCfg.apps_script_url && !$("alertScriptUrlInput").value.trim()) {
-        $("alertScriptUrlInput").value = devCfg.apps_script_url;
-      }
-    }
+    loadDeviceAlertFields();
   }
 
   async function saveAndSyncAlertConfig() {
@@ -1050,13 +1097,12 @@
       return;
     }
 
-    // Persist permanently in browser localStorage
-    config.ownerEmail = email;
-    config.trustedPhone = phone;
-    config.appsScriptUrl = scriptUrl;
-    localStorage.setItem(STORAGE_KEYS.ownerEmail, email);
-    localStorage.setItem(STORAGE_KEYS.trustedPhone, phone);
-    localStorage.setItem(STORAGE_KEYS.appsScriptUrl, scriptUrl);
+    // Persist permanently scoped STRICTLY to this deviceId
+    if (activeDeviceId) {
+      localStorage.setItem(deviceCfgKey(activeDeviceId, "email"), email);
+      localStorage.setItem(deviceCfgKey(activeDeviceId, "phone"), phone);
+      localStorage.setItem(deviceCfgKey(activeDeviceId, "script"), scriptUrl);
+    }
 
     if (!activeDeviceId) {
       fb.textContent = "Saved in browser. Select a device to sync.";
@@ -1325,8 +1371,127 @@
     startSyncEngine();
   });
 
+  function showAccessGate(msg) {
+    $("accessGate").hidden = false;
+    $("dashboardShell").style.visibility = "hidden";
+    $("accessError").textContent = msg || "";
+  }
+
+  function hideAccessGate() {
+    $("accessGate").hidden = true;
+    $("dashboardShell").style.visibility = "visible";
+  }
+
+  async function unlockWithKey() {
+    const raw = $("accessKeyInput").value.trim();
+    const err = $("accessError");
+    if (!raw) {
+      err.textContent = "Please enter your Secret Pairing Key.";
+      return;
+    }
+    err.textContent = "Verifying...";
+    try {
+      const enteredHash = await sha256Hex(raw);
+      const base = cleanUrl(config.rtdbUrl);
+      const q = authQuery();
+
+      // 1. Check Super Admin key hash (stored in Firebase: antitheft_admin/key_hash)
+      try {
+        const adminRes = await fetch(`${base}/antitheft_admin/key_hash.json${q}`, { cache: "no-store" });
+        if (adminRes.ok) {
+          const adminHash = await adminRes.json();
+          if (typeof adminHash === "string" && adminHash.trim().toLowerCase() === enteredHash) {
+            sessionRole = "admin";
+            lockedDeviceId = "";
+            localStorage.setItem(STORAGE_KEYS.sessionRole, "admin");
+            localStorage.removeItem(STORAGE_KEYS.sessionDeviceId);
+            $("accessKeyInput").value = "";
+            err.textContent = "";
+            hideAccessGate();
+            startSyncEngine();
+            return;
+          }
+        }
+      } catch {}
+
+      // 2. Auto-match single device by SHA-256 pairing_key_hash (no Device ID typing needed)
+      const res = await fetch(`${base}/antitheft_devices.json${q}`, { cache: "no-store" });
+      if (!res.ok) {
+        err.textContent = `Firebase error (HTTP ${res.status}).`;
+        return;
+      }
+      const all = await res.json();
+      let matchedId = "";
+      if (all && typeof all === "object") {
+        for (const [id, dev] of Object.entries(all)) {
+          const h = dev?.status?.pairing_key_hash;
+          if (typeof h === "string" && h.trim().toLowerCase() === enteredHash) {
+            matchedId = id;
+            break;
+          }
+        }
+      }
+
+      if (!matchedId) {
+        err.textContent = "Invalid Pairing Key. Update app & check Log tab for your key.";
+        return;
+      }
+
+      sessionRole = "device";
+      lockedDeviceId = matchedId;
+      activeDeviceId = matchedId;
+      devicesData = { [matchedId]: all[matchedId] };
+      localStorage.setItem(STORAGE_KEYS.sessionRole, "device");
+      localStorage.setItem(STORAGE_KEYS.sessionDeviceId, matchedId);
+      localStorage.setItem(STORAGE_KEYS.device, matchedId);
+      $("accessKeyInput").value = "";
+      err.textContent = "";
+      hideAccessGate();
+      renderActiveDevice(true);
+      syncAlertInputsFromDevice();
+      startSyncEngine();
+    } catch (e) {
+      err.textContent = `Connection error: ${e.message}`;
+    }
+  }
+
+  function signOutSession() {
+    if (sseSource) {
+      try { sseSource.close(); } catch {}
+      sseSource = null;
+    }
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    sessionRole = "";
+    lockedDeviceId = "";
+    activeDeviceId = "";
+    devicesData = {};
+    localStorage.removeItem(STORAGE_KEYS.sessionRole);
+    localStorage.removeItem(STORAGE_KEYS.sessionDeviceId);
+    localStorage.removeItem(STORAGE_KEYS.device);
+    $("redirectPhoneInput").value = "";
+    $("alertEmailInput").value = "";
+    $("alertPhoneInput").value = "";
+    $("alertScriptUrlInput").value = "";
+    showAccessGate("");
+  }
+
+  $("unlockConsoleBtn").addEventListener("click", unlockWithKey);
+  $("accessKeyInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") unlockWithKey();
+  });
+  $("signOutBtn").addEventListener("click", signOutSession);
+
   // Boot
   lucide.createIcons();
   switchView(activeView);
-  startSyncEngine();
+  if (sessionRole === "admin" || (sessionRole === "device" && lockedDeviceId)) {
+    hideAccessGate();
+    if (sessionRole === "device") activeDeviceId = lockedDeviceId;
+    startSyncEngine();
+  } else {
+    showAccessGate("");
+  }
 })();

@@ -126,6 +126,145 @@
   const overlaysGroup = L.layerGroup().addTo(map);
   let playbackMarker = null;
 
+  // Dedicated independent SMS Relay Map (strictly separated from main Live GPS map)
+  const RELAY_TILE_URLS = {
+    hybrid: ["https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}", "Google Hybrid"],
+    streets: ["https://mt1.google.com/vt/lyrs=m&x={x}&y={y}&z={z}", "Google Maps"],
+    dark: ["https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", "&copy; OpenStreetMap &copy; CARTO"],
+  };
+  let relayMap = null;
+  let relayBaseLayer = null;
+  let relayOverlaysGroup = null;
+  let relayPointsAsc = [];
+  let relayFollowLive = true;
+  let relayHasCentered = false;
+  let relayPlaybackTimer = null;
+  let relayPlaybackMarker = null;
+  let relayActiveLayer = "hybrid";
+
+  function ensureRelayMap() {
+    const el = $("relayMap");
+    if (!el) return null;
+    if (relayMap) return relayMap;
+    const [url, attr] = RELAY_TILE_URLS[relayActiveLayer] || RELAY_TILE_URLS.hybrid;
+    relayBaseLayer = L.tileLayer(url, { maxZoom: 21, attribution: attr });
+    relayMap = L.map(el, {
+      center: [24.8607, 67.0011],
+      zoom: 12,
+      zoomControl: true,
+      layers: [relayBaseLayer],
+    });
+    relayOverlaysGroup = L.layerGroup().addTo(relayMap);
+    return relayMap;
+  }
+
+  function renderRelayMap(pointsDesc) {
+    relayPointsAsc = [...pointsDesc].sort((a, b) => a.timestamp - b.timestamp);
+    const totalCount = relayPointsAsc.length;
+    let totalMeters = 0;
+    for (let i = 1; i < relayPointsAsc.length; i++) {
+      const d = haversineMeters(
+        relayPointsAsc[i - 1].lat, relayPointsAsc[i - 1].lng,
+        relayPointsAsc[i].lat, relayPointsAsc[i].lng
+      );
+      if (d < 50000) totalMeters += d;
+    }
+
+    const statsLine = $("relayStatsLine");
+    const distBadge = $("relayDistBadge");
+    if (distBadge) distBadge.textContent = `${(totalMeters / 1000).toFixed(2)} km`;
+    if (statsLine) {
+      if (totalCount === 0) {
+        statsLine.textContent = "Waiting for offline SMS relay fixes…";
+      } else {
+        const first = relayPointsAsc[0];
+        const last = relayPointsAsc[totalCount - 1];
+        statsLine.textContent = `Start: ${formatFullDateTime(first.timestamp)} → Latest: ${formatTimeAgo(last.timestamp)} • ${last.battery >= 0 ? `${last.battery}%` : "--"} ${last.network}`;
+      }
+    }
+
+    const rSlider = $("relayPlaybackSlider");
+    if (rSlider && !relayPlaybackTimer) {
+      const maxIdx = Math.max(0, totalCount - 1);
+      rSlider.max = String(maxIdx);
+      rSlider.value = String(maxIdx);
+      if ($("relayPlaybackIndex")) $("relayPlaybackIndex").textContent = totalCount ? `${totalCount} / ${totalCount}` : "0 / 0";
+      if ($("relayPlaybackTime")) {
+        $("relayPlaybackTime").textContent = totalCount
+          ? `${formatFullDateTime(relayPointsAsc[totalCount - 1].timestamp)} • ${relayPointsAsc[totalCount - 1].relayedFrom || "relay"}`
+          : "Relay Route Ready";
+      }
+    }
+
+    const rMap = ensureRelayMap();
+    if (!rMap || !relayOverlaysGroup) return;
+    relayOverlaysGroup.clearLayers();
+    if (relayPointsAsc.length === 0) return;
+
+    // Cyan dashed route line showing exact start -> latest movement
+    if (relayPointsAsc.length > 1) {
+      L.polyline(relayPointsAsc.map((p) => [p.lat, p.lng]), {
+        color: "#38bdf8",
+        weight: 4,
+        opacity: 0.9,
+        dashArray: "7 6",
+      }).addTo(relayOverlaysGroup);
+    }
+
+    relayPointsAsc.forEach((p, idx) => {
+      const isStart = idx === 0;
+      const isLatest = idx === relayPointsAsc.length - 1;
+      const vBadge = p.relayVerified ? "VERIFIED KEY" : "VIA SMS RELAY";
+      const popupHtml = `<div style="color:#0f172a;font-size:12px;line-height:1.45;">
+        <b>${isLatest ? "Latest Relay Fix" : isStart ? "Start Point" : `Relay Fix #${idx + 1}`}</b>
+        <br><span style="color:#0284c7;font-weight:700;">${vBadge}</span>
+        <br>From: <b>${escapeHtml(p.relayedFrom || "unknown")}</b>
+        <br>Time: ${escapeHtml(formatFullDateTime(p.timestamp))}
+        <br>Battery: ${p.battery >= 0 ? `${p.battery}%` : "--"} • ${escapeHtml(p.network)}
+        <br><a href="https://www.google.com/maps?q=${p.lat},${p.lng}" target="_blank" rel="noopener noreferrer">Open Google Maps</a>
+      </div>`;
+
+      if (isLatest) {
+        const icon = L.divIcon({
+          className: "stealth-live-marker",
+          html: `<div style="position:relative;width:28px;height:28px;display:flex;align-items:center;justify-content:center;">
+            <span style="position:absolute;width:28px;height:28px;border-radius:9999px;background:rgba(56,189,248,0.38);animation:stealthPulsePing 1.6s cubic-bezier(0,0,0.2,1) infinite;"></span>
+            <span style="position:relative;width:14px;height:14px;border-radius:9999px;background:#0ea5e9;border:3px solid #ffffff;box-shadow:0 2px 8px rgba(0,0,0,0.45);"></span>
+          </div>`,
+          iconSize: [28, 28],
+          iconAnchor: [14, 14],
+        });
+        L.marker([p.lat, p.lng], { icon }).bindPopup(popupHtml).addTo(relayOverlaysGroup);
+      } else if (isStart) {
+        const startIcon = L.divIcon({
+          className: "relay-start-marker",
+          html: `<div style="width:22px;height:22px;border-radius:9999px;background:#10b981;border:2px solid #fff;color:#fff;font-size:11px;font-weight:800;display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.4);">S</div>`,
+          iconSize: [22, 22],
+          iconAnchor: [11, 11],
+        });
+        L.marker([p.lat, p.lng], { icon: startIcon }).bindPopup(popupHtml).addTo(relayOverlaysGroup);
+      } else {
+        L.circleMarker([p.lat, p.lng], {
+          radius: 5,
+          color: "#38bdf8",
+          fillColor: "#0c4a6e",
+          fillOpacity: 0.92,
+          weight: 2,
+        }).bindPopup(popupHtml).addTo(relayOverlaysGroup);
+      }
+    });
+
+    const latestPt = relayPointsAsc[relayPointsAsc.length - 1];
+    if (activeView === "smstracker" && (relayFollowLive || !relayHasCentered)) {
+      relayHasCentered = true;
+      if (relayPointsAsc.length > 1) {
+        rMap.fitBounds(L.latLngBounds(relayPointsAsc.map((p) => [p.lat, p.lng])), { padding: [36, 36], maxZoom: 16 });
+      } else {
+        rMap.setView([latestPt.lat, latestPt.lng], 16, { animate: true });
+      }
+    }
+  }
+
   // DOM helpers
   const $ = (id) => document.getElementById(id);
 
@@ -406,10 +545,10 @@
       }
     }
 
-    // Merge SMS-Relay offline GPS packets (cryptographically reject tampered packets when unlocked via Pairing Key)
+    // Strictly keep SMS-Relay offline GPS packets SEPARATED from the main Live GPS map & history!
+    // Verify relay_sig cryptographically whenever unlocked with Secret Pairing Key.
     const relayPoints = [];
     if (dev.relay_locations && typeof dev.relay_locations === "object") {
-      let needsAsyncVerify = false;
       for (const [k, v] of Object.entries(dev.relay_locations)) {
         const pt = normalizePoint(v, k);
         if (!pt) continue;
@@ -418,20 +557,13 @@
         const cacheKey = `${activeDeviceId}|${pt.timestamp}|${pt.relaySig}`;
         const status = sessionPairingKey ? (relaySigCache.get(cacheKey) || "pending") : "unverified";
         if (status === "pending") {
-          needsAsyncVerify = true;
           verifyRelayPacketSig(activeDeviceId, v).then(() => renderActiveDevice(true));
         }
         if (status === "invalid") {
-          continue; // silently drop forged/spoofed relay location!
+          continue; // silently drop forged/spoofed relay location
         }
         pt.relayVerified = status === "verified";
         relayPoints.push(pt);
-        if (!historyMap.has(pt.timestamp)) {
-          historyMap.set(pt.timestamp, pt);
-        }
-      }
-      if (needsAsyncVerify) {
-        // async re-render triggered after Web Crypto digest resolves
       }
     }
     relayPoints.sort((a, b) => b.timestamp - a.timestamp);
@@ -930,22 +1062,22 @@
           btn.addEventListener("click", () => {
             const lat = Number(btn.dataset.lat);
             const lng = Number(btn.dataset.lng);
-            switchView("tracker");
-            followLive = false;
-            localStorage.setItem(STORAGE_KEYS.follow, "false");
-            $("toggleFollowBtn").classList.remove("active");
-            setTimeout(() => {
-              map.invalidateSize();
-              map.setView([lat, lng], 17, { animate: true });
-              L.popup()
-                .setLatLng([lat, lng])
-                .setContent(`<div style="color:#0f172a;font-size:12px;"><b>Via SMS Relay</b><br>From: ${escapeHtml(btn.dataset.from)}<br>${escapeHtml(formatFullDateTime(btn.dataset.ts))}</div>`)
-                .openOn(map);
-            }, 120);
+            const rMap = ensureRelayMap();
+            if (!rMap) return;
+            relayFollowLive = false;
+            if ($("relayFollowBtn")) $("relayFollowBtn").classList.remove("active");
+            rMap.invalidateSize();
+            rMap.setView([lat, lng], 17, { animate: true });
+            L.popup()
+              .setLatLng([lat, lng])
+              .setContent(`<div style="color:#0f172a;font-size:12px;"><b>Via SMS Relay</b><br>From: ${escapeHtml(btn.dataset.from)}<br>${escapeHtml(formatFullDateTime(btn.dataset.ts))}</div>`)
+              .openOn(rMap);
+            $("relayMapCard")?.scrollIntoView({ behavior: "smooth", block: "center" });
           });
         });
       }
     }
+    renderRelayMap(relayPoints);
 
     // Render Dispatched Commands Queue
     const cmdContainer = $("commandQueueList");
@@ -1285,6 +1417,20 @@
     // Close mobile sidebar drawer
     $("sidebar").classList.remove("open");
     $("sidebarBackdrop").classList.remove("open");
+
+    if (viewName === "smstracker") {
+      setTimeout(() => {
+        const rMap = ensureRelayMap();
+        if (rMap) {
+          rMap.invalidateSize();
+          if (relayPointsAsc.length > 1) {
+            rMap.fitBounds(L.latLngBounds(relayPointsAsc.map((p) => [p.lat, p.lng])), { padding: [36, 36], maxZoom: 16 });
+          } else if (relayPointsAsc.length === 1) {
+            rMap.setView([relayPointsAsc[0].lat, relayPointsAsc[0].lng], 16);
+          }
+        }
+      }, 150);
+    }
 
     if (viewName === "tracker") {
       setTimeout(() => map.invalidateSize(), 100);
@@ -1626,6 +1772,110 @@
     if (e.key === "Enter") unlockWithKey();
   });
   $("signOutBtn").addEventListener("click", signOutSession);
+
+  // Wire dedicated SMS Relay Map controls (layer switch, Follow, Fit, Expand, Playback)
+  const rLayerBar = $("relayLayerBar");
+  if (rLayerBar) {
+    rLayerBar.querySelectorAll(".seg-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.dataset.rlayer;
+        if (!RELAY_TILE_URLS[key]) return;
+        relayActiveLayer = key;
+        rLayerBar.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        const rMap = ensureRelayMap();
+        if (rMap && relayBaseLayer) {
+          rMap.removeLayer(relayBaseLayer);
+          const [url, attr] = RELAY_TILE_URLS[key];
+          relayBaseLayer = L.tileLayer(url, { maxZoom: 21, attribution: attr }).addTo(rMap);
+        }
+      });
+    });
+  }
+
+  $("relayFollowBtn")?.addEventListener("click", () => {
+    relayFollowLive = !relayFollowLive;
+    $("relayFollowBtn").classList.toggle("active", relayFollowLive);
+    if (relayFollowLive && relayPointsAsc.length > 0 && relayMap) {
+      const last = relayPointsAsc[relayPointsAsc.length - 1];
+      relayMap.setView([last.lat, last.lng], Math.max(relayMap.getZoom(), 16), { animate: true });
+    }
+  });
+
+  $("relayFitBtn")?.addEventListener("click", () => {
+    const rMap = ensureRelayMap();
+    if (!rMap || !relayPointsAsc.length) return;
+    relayFollowLive = false;
+    $("relayFollowBtn")?.classList.remove("active");
+    if (relayPointsAsc.length > 1) {
+      rMap.fitBounds(L.latLngBounds(relayPointsAsc.map((p) => [p.lat, p.lng])), { padding: [36, 36], maxZoom: 17 });
+    } else {
+      rMap.setView([relayPointsAsc[0].lat, relayPointsAsc[0].lng], 16, { animate: true });
+    }
+  });
+
+  $("relayExpandBtn")?.addEventListener("click", () => {
+    const grid = $("relayTopGrid");
+    if (!grid) return;
+    const expanded = grid.classList.toggle("expanded");
+    if ($("relayExpandLabel")) $("relayExpandLabel").textContent = expanded ? "Split View" : "Expand";
+    $("relayExpandBtn").classList.toggle("active", expanded);
+    setTimeout(() => {
+      if (relayMap) relayMap.invalidateSize();
+    }, 180);
+  });
+
+  function moveRelayPlaybackTo(idx) {
+    if (!relayPointsAsc.length) return;
+    const rMap = ensureRelayMap();
+    if (!rMap) return;
+    const clamped = Math.max(0, Math.min(relayPointsAsc.length - 1, idx));
+    const p = relayPointsAsc[clamped];
+    if ($("relayPlaybackSlider")) $("relayPlaybackSlider").value = String(clamped);
+    if ($("relayPlaybackIndex")) $("relayPlaybackIndex").textContent = `${clamped + 1} / ${relayPointsAsc.length}`;
+    if ($("relayPlaybackTime")) $("relayPlaybackTime").textContent = `${formatFullDateTime(p.timestamp)} • ${p.relayedFrom || "relay"}`;
+    if (!relayPlaybackMarker) {
+      relayPlaybackMarker = L.circleMarker([p.lat, p.lng], {
+        radius: 9,
+        color: "#ffffff",
+        fillColor: "#f59e0b",
+        fillOpacity: 0.95,
+        weight: 3,
+      }).addTo(rMap);
+    } else {
+      relayPlaybackMarker.setLatLng([p.lat, p.lng]);
+    }
+    rMap.panTo([p.lat, p.lng], { animate: true, duration: 0.25 });
+  }
+
+  $("relayPlaybackSlider")?.addEventListener("input", (e) => {
+    relayFollowLive = false;
+    $("relayFollowBtn")?.classList.remove("active");
+    moveRelayPlaybackTo(Number(e.target.value));
+  });
+
+  $("relayPlayBtn")?.addEventListener("click", () => {
+    const btn = $("relayPlayBtn");
+    if (relayPlaybackTimer) {
+      clearInterval(relayPlaybackTimer);
+      relayPlaybackTimer = null;
+      if (btn) { btn.innerHTML = `<i data-lucide="play"></i>`; lucide.createIcons(); }
+      return;
+    }
+    if (!relayPointsAsc.length) return;
+    let idx = Number($("relayPlaybackSlider")?.value || 0);
+    if (idx >= relayPointsAsc.length - 1) idx = 0;
+    const speed = Number($("relaySpeedSelect")?.value) || 450;
+    if (btn) { btn.innerHTML = `<i data-lucide="pause"></i>`; lucide.createIcons(); }
+    relayPlaybackTimer = setInterval(() => {
+      moveRelayPlaybackTo(idx);
+      idx++;
+      if (idx >= relayPointsAsc.length) {
+        clearInterval(relayPlaybackTimer);
+        relayPlaybackTimer = null;
+        if (btn) { btn.innerHTML = `<i data-lucide="play"></i>`; lucide.createIcons(); }
+      }
+    }, speed);
+  });
 
   // Boot (supports 1-tap SMS auto-pairing via ?pair=<PAIRING_KEY>)
   lucide.createIcons();

@@ -454,74 +454,130 @@
           </div>
         </section>
 
-        <!-- VIEW 3B: DEDICATED EMERGENCY SMS LIVE TRACKER -->
+        <!-- VIEW 3B: DEDICATED EMERGENCY SMS LIVE TRACKER + SEPARATE RELAY MAP -->
         <section class="view-section" id="view-smstracker">
-          <div class="section-card config-card">
-            <div class="section-head">
-              <div>
-                <h3>Emergency SMS Live Tracker</h3>
-                <p>Enter any phone number to receive live Google Maps GPS, battery, time &amp; SIM info via SMS</p>
+          <div class="relay-top-grid" id="relayTopGrid">
+            <!-- Left: SMS Controls -->
+            <div class="section-card config-card">
+              <div class="section-head">
+                <div>
+                  <h3>Emergency SMS Live Tracker</h3>
+                  <p>Send live Google Maps GPS, battery &amp; SIM info — plus silent SMS-to-Cloud relay</p>
+                </div>
+                <span class="badge-pill emerald" id="redirectBadge">IDLE</span>
               </div>
-              <span class="badge-pill emerald" id="redirectBadge">IDLE</span>
+
+              <div class="form-stack">
+                <div class="form-field">
+                  <label class="field-label" for="redirectPhoneInput">Target Phone Number (Friend / Stranger)</label>
+                  <input
+                    type="tel"
+                    id="redirectPhoneInput"
+                    class="text-input mono"
+                    placeholder="03001234567"
+                  />
+                  <span class="field-hint">Receives a Google Maps link + 1-tap live map link via SMS.</span>
+                </div>
+
+                <div class="form-field">
+                  <label class="field-label" for="redirectRelayPhoneInput">Trusted Relay Phone (StealthApp Installed)</label>
+                  <input
+                    type="tel"
+                    id="redirectRelayPhoneInput"
+                    class="text-input mono"
+                    placeholder="03111234567 (optional trusted device)"
+                  />
+                  <span class="field-hint">Silently receives signed <code>ATLOC|</code> packets and updates this map live. Hidden from relay phone UI.</span>
+                </div>
+
+                <div class="form-field">
+                  <label class="field-label" for="redirectIntervalSelect">SMS Interval</label>
+                  <select id="redirectIntervalSelect" class="text-input mono">
+                    <option value="30">Every 30 seconds</option>
+                    <option value="60" selected>Every 60 seconds (Recommended)</option>
+                    <option value="120">Every 2 minutes</option>
+                    <option value="300">Every 5 minutes</option>
+                  </select>
+                </div>
+
+                <div class="form-actions" style="flex-wrap:wrap;align-items:center;gap:10px;">
+                  <button class="btn-emerald" id="toggleRedirectBtn" style="min-width:190px;justify-content:center;">
+                    <i data-lucide="radio"></i>
+                    <span id="toggleRedirectLabel">Start SMS Tracking</span>
+                  </button>
+                  <span class="save-feedback" id="redirectStatus"></span>
+                </div>
+
+                <div class="field-hint" style="margin-top:4px;line-height:1.55;">
+                  <strong>Offline SMS Commands:</strong>
+                  <code>AT#PIN#TRACK_SMS</code> •
+                  <code>AT#PIN#TRACK_SMS 0300...</code> •
+                  <code>AT#PIN#STOP_SMS</code>
+                </div>
+              </div>
             </div>
 
-            <div class="form-stack">
-              <div class="form-field">
-                <label class="field-label" for="redirectPhoneInput">Target Phone Number (Friend / Stranger)</label>
-                <input
-                  type="tel"
-                  id="redirectPhoneInput"
-                  class="text-input mono"
-                  placeholder="03001234567"
-                />
-                <span class="field-hint">Receives a standard Google Maps link + 1-tap live map link via SMS.</span>
+            <!-- Right: Dedicated Expandable Live SMS Relay Map -->
+            <div class="map-card relay-map-card" id="relayMapCard">
+              <div class="relay-map-head">
+                <div>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <h3 style="margin:0;font-size:15px;font-weight:700;color:#f8fafc;">Live SMS Relay Map</h3>
+                    <span class="badge-pill emerald" id="relayCountBadge">0 Fixes</span>
+                  </div>
+                  <div class="relay-stats-line" id="relayStatsLine">Waiting for offline SMS relay fixes…</div>
+                </div>
+                <div class="relay-map-actions">
+                  <div class="segmented-group" id="relayLayerBar" aria-label="Relay map style">
+                    <button class="seg-btn active" data-rlayer="hybrid">Hybrid</button>
+                    <button class="seg-btn" data-rlayer="streets">Street</button>
+                    <button class="seg-btn" data-rlayer="dark">Dark</button>
+                  </div>
+                  <button class="toggle-pill active" id="relayFollowBtn" title="Auto-follow latest relay fix">
+                    <i data-lucide="crosshair"></i>
+                    <span>Follow</span>
+                  </button>
+                  <button class="toggle-pill" id="relayFitBtn" title="Fit entire relay route">
+                    <i data-lucide="scan"></i>
+                    <span>Fit</span>
+                  </button>
+                  <button class="toggle-pill" id="relayExpandBtn" title="Expand or shrink relay map">
+                    <i data-lucide="maximize-2"></i>
+                    <span id="relayExpandLabel">Expand</span>
+                  </button>
+                </div>
               </div>
 
-              <div class="form-field">
-                <label class="field-label" for="redirectRelayPhoneInput">Trusted Relay Phone (StealthApp Installed — Optional)</label>
-                <input
-                  type="tel"
-                  id="redirectRelayPhoneInput"
-                  class="text-input mono"
-                  placeholder="03111234567 (family / trusted device)"
-                />
-                <span class="field-hint">Receives a signed silent <code>ATLOC|</code> packet and uploads offline GPS strictly to <strong>your</strong> dashboard. Hidden from relay phone UI.</span>
-              </div>
+              <div id="relayMap" class="relay-map-canvas"></div>
 
-              <div class="form-field">
-                <label class="field-label" for="redirectIntervalSelect">SMS Interval</label>
-                <select id="redirectIntervalSelect" class="text-input mono">
-                  <option value="30">Every 30 seconds</option>
-                  <option value="60" selected>Every 60 seconds (Recommended)</option>
-                  <option value="120">Every 2 minutes</option>
-                  <option value="300">Every 5 minutes</option>
-                </select>
-              </div>
-
-              <div class="form-actions" style="flex-wrap:wrap;align-items:center;gap:10px;">
-                <button class="btn-emerald" id="toggleRedirectBtn" style="min-width:210px;justify-content:center;">
-                  <i data-lucide="radio"></i>
-                  <span id="toggleRedirectLabel">Start SMS Tracking</span>
+              <div class="playback-dock">
+                <button class="play-btn" id="relayPlayBtn" title="Replay SMS relay route">
+                  <i data-lucide="play"></i>
                 </button>
-                <span class="save-feedback" id="redirectStatus"></span>
-              </div>
-
-              <div class="field-hint" style="margin-top:8px;line-height:1.6;">
-                <strong>Stolen phone has no internet?</strong> Send SMS directly from any phone:<br />
-                <code>AT#PIN#TRACK_SMS</code> (sends live GPS back to sender)<br />
-                <code>AT#PIN#TRACK_SMS 03001234567</code> (redirects SMS to any number)<br />
-                <code>AT#PIN#STOP_SMS</code> (stops SMS tracking immediately)
+                <div class="playback-track">
+                  <div class="playback-labels">
+                    <span id="relayPlaybackTime">Relay Route Ready</span>
+                    <span class="mono" id="relayPlaybackIndex">0 / 0</span>
+                  </div>
+                  <input type="range" id="relayPlaybackSlider" min="0" max="0" value="0" aria-label="Relay route slider" />
+                </div>
+                <select id="relaySpeedSelect" class="speed-select" aria-label="Relay playback speed">
+                  <option value="900">1x</option>
+                  <option value="450" selected>2x</option>
+                  <option value="180">5x</option>
+                </select>
               </div>
             </div>
           </div>
 
+          <!-- Full Dedicated SMS Relay History (separated from main Live Map history) -->
           <div class="section-card config-card" style="margin-top:16px;">
             <div class="section-head">
               <div>
-                <h3>SMS Relay Activity (Offline GPS Bridge)</h3>
-                <p>Locations captured silently via your Trusted Relay Phone when the stolen device had no internet — visible only after signing in with your matching key.</p>
+                <h3>SMS Relay History &amp; Offline GPS Activity</h3>
+                <p>Strictly separated from direct Live GPS. Visible only after signing in with your matching key.</p>
               </div>
-              <span class="badge-pill emerald" id="relayCountBadge">0 Fixes</span>
+              <span class="badge-pill emerald" id="relayDistBadge">0.00 km</span>
             </div>
             <div id="relayActivityList" class="alert-list">
               <div class="empty-box">No SMS relay locations received yet.</div>

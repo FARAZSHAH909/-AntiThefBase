@@ -210,7 +210,7 @@
       sideBadge.textContent = "LIVE";
       kpiConn.textContent = label || "Live Connected";
       kpiConn.className = "metric-value emerald-text";
-      notice.hidden = true;
+      if (notice) notice.hidden = true;
     } else {
       pill.classList.add("offline");
       pillText.textContent = label || "OFFLINE";
@@ -218,7 +218,7 @@
       sideBadge.textContent = "RETRY";
       kpiConn.textContent = label || "Reconnecting...";
       kpiConn.className = "metric-value";
-      notice.hidden = true; // Keep header clean — status is shown in the compact pill
+      if (notice) notice.hidden = true;
     }
   }
 

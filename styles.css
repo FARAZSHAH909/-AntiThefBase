@@ -1511,3 +1511,34 @@ html, body {
   font-size: 11px;
   color: #6b7280;
 }
+
+/* ===== Clean Borderless Nav & Zero-Banner Override ===== */
+.notice-banner,
+#noticeBanner {
+  display: none !important;
+}
+.sidebar {
+  border-right: none !important;
+}
+.top-header {
+  border-bottom: none !important;
+}
+.nav-item,
+.nav-item.active {
+  border: none !important;
+}
+.sidebar-brand,
+.sidebar-status-wrap,
+.sidebar-footer {
+  border: none !important;
+}
+.nav-item.active {
+  background: rgba(16, 185, 129, 0.14) !important;
+}
+.section-card,
+.metric-card,
+.toolbar-card,
+.map-card,
+.table-card {
+  border-color: rgba(255, 255, 255, 0.06) !important;
+}

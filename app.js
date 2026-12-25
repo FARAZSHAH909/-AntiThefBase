@@ -438,7 +438,14 @@
     }
 
     // Top 4 KPI Cards
-    $("kpiBatteryNet").textContent = `Battery ${batVal} • ${latest?.network || "--"}`;
+    const missingHealth = [];
+    if (dev.status && dev.status.notif_ok === false) missingHealth.push("Notif OFF");
+    if (dev.status && dev.status.sms_ok === false) missingHealth.push("SMS OFF");
+    if (dev.status && dev.status.loc_ok === false) missingHealth.push("Loc Perm OFF");
+    if (dev.status && dev.status.gps_on === false) missingHealth.push("GPS OFF");
+    $("kpiBatteryNet").textContent = missingHealth.length > 0
+      ? `Battery ${batVal} • ⚠ ${missingHealth.join(", ")}`
+      : `Battery ${batVal} • ${latest?.network || "--"}`;
     if (latest) {
       $("kpiCoords").textContent = `${latest.lat.toFixed(5)}, ${latest.lng.toFixed(5)}`;
       $("kpiAccuracy").textContent = `Accuracy: ±${Math.round(latest.accuracy)} m (${latest.provider})`;

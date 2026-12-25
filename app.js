@@ -759,6 +759,10 @@
       rBadge.textContent = rOn ? `ACTIVE • ${rNode.interval_sec || 60}s` : "IDLE";
       rBadge.className = `badge-pill ${rOn ? "rose" : "emerald"}`;
     }
+    const navSmsBadge = $("navSmsTrackerBadge");
+    if (navSmsBadge) {
+      navSmsBadge.hidden = !rOn;
+    }
     if (rBtn && rLabel) {
       rBtn.className = rOn ? "btn-danger" : "btn-emerald";
       rBtn.dataset.active = rOn ? "true" : "false";
@@ -1101,6 +1105,7 @@
       tracker: ["Live GPS Location Tracker", "Real-time Firebase coordinates, route trail reconstruction, and anti-theft telemetry"],
       alerts: ["Intruder & Security Alerts", "Tamper events, failed unlock snapshots, and unauthorized access logs"],
       controls: ["Remote Device Command Center", "Send instant lock, siren, capture, and stealth instructions over Firebase RTDB"],
+      smstracker: ["Emergency SMS Live Tracker", "Send live Google Maps GPS, battery, time & SIM carrier alerts to any phone number via SMS"],
       config: ["Config & Alerts", "Control alert email, emergency redirect phone, Apps Script URL, SMS PIN & Firebase RTDB"],
       lastgasp: ["Last-Gasp Emergency Vault", "Forensic hardware, battery, carrier, Android ID, Wi-Fi & GPS emergency snapshots"],
     };

@@ -1486,10 +1486,66 @@
   });
   $("signOutBtn").addEventListener("click", signOutSession);
 
-  // Boot
+  // Offline SMS Route Importer: extracts all lat,lng coordinates from pasted LOC: SMS messages
+  const plotBtn = $("plotSmsRouteBtn");
+  if (plotBtn) {
+    plotBtn.addEventListener("click", () => {
+      const raw = ($("smsPasteInput")?.value || "").trim();
+      const fb = $("smsPlotFeedback");
+      const regex = /(-?\d{1,2}\.\d{3,})\s*,\s*(-?\d{1,3}\.\d{3,})/g;
+      const pts = [];
+      let m;
+      while ((m = regex.exec(raw)) !== null) {
+        const lat = Number(m[1]);
+        const lng = Number(m[2]);
+        if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180) {
+          pts.push([lat, lng]);
+        }
+      }
+      if (pts.length === 0) {
+        if (fb) fb.textContent = "No valid GPS coordinates found in pasted SMS.";
+        return;
+      }
+      switchView("tracker");
+      followLive = false;
+      localStorage.setItem(STORAGE_KEYS.follow, "false");
+      $("toggleFollowBtn").classList.remove("active");
+      setTimeout(() => {
+        map.invalidateSize();
+        overlaysGroup.clearLayers();
+        if (pts.length > 1) {
+          L.polyline(pts, { color: "#38bdf8", weight: 4, opacity: 0.9 }).addTo(overlaysGroup);
+        }
+        pts.forEach((p, idx) => {
+          const isLast = idx === pts.length - 1;
+          L.circleMarker(p, {
+            radius: isLast ? 9 : 6,
+            color: isLast ? "#10b981" : "#38bdf8",
+            fillColor: isLast ? "#34d399" : "#0ea5e9",
+            fillOpacity: 0.95,
+            weight: 2,
+          })
+            .bindPopup(`<b>SMS Fix #${idx + 1}${isLast ? " (Latest)" : ""}</b><br>${p[0].toFixed(6)}, ${p[1].toFixed(6)}`)
+            .addTo(overlaysGroup);
+        });
+        map.fitBounds(L.latLngBounds(pts), { padding: [50, 50], maxZoom: 17 });
+        if (fb) fb.textContent = `Plotted ${pts.length} SMS location(s) on map.`;
+      }, 150);
+    });
+  }
+
+  // Boot (supports 1-tap SMS auto-pairing via ?pair=<PAIRING_KEY>)
   lucide.createIcons();
   switchView(activeView);
-  if (sessionRole === "admin" || (sessionRole === "device" && lockedDeviceId)) {
+  const urlParams = new URLSearchParams(window.location.search);
+  const pairParam = (urlParams.get("pair") || "").trim();
+  if (pairParam) {
+    // Strip key from browser address bar after reading it
+    try { window.history.replaceState({}, document.title, window.location.pathname); } catch {}
+    showAccessGate("");
+    $("accessKeyInput").value = pairParam;
+    unlockWithKey();
+  } else if (sessionRole === "admin" || (sessionRole === "device" && lockedDeviceId)) {
     hideAccessGate();
     if (sessionRole === "device") activeDeviceId = lockedDeviceId;
     startSyncEngine();

@@ -502,6 +502,32 @@
               </div>
             </div>
           </div>
+
+          <!-- Offline SMS Route Importer (paste multiple incoming SMS to plot entire trail on ONE map) -->
+          <div class="section-card config-card">
+            <div class="section-head">
+              <div>
+                <h3>Paste SMS Route on Map</h3>
+                <p>If the stolen phone had NO internet, copy &amp; paste its incoming <code>LOC:</code> SMS messages here to plot the full route on one map</p>
+              </div>
+              <span class="badge-pill blue">Offline Trail</span>
+            </div>
+            <div class="form-stack">
+              <textarea
+                id="smsPasteInput"
+                class="text-input mono"
+                rows="4"
+                placeholder="Paste 1 or more SMS messages here (e.g. LOC: https://maps.google.com/?q=24.860743,67.214257 ...)"
+              ></textarea>
+              <div class="form-actions">
+                <button class="btn-emerald" id="plotSmsRouteBtn">
+                  <i data-lucide="map"></i>
+                  <span>Plot SMS Route on Map</span>
+                </button>
+                <span class="save-feedback" id="smsPlotFeedback"></span>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- VIEW 4: FIREBASE & ALERT CONFIGURATION -->

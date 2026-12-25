@@ -745,6 +745,20 @@
       }
     }
 
+    const rNode = dev.emergency_redirect;
+    const rBadge = $("redirectBadge");
+    if (rBadge && rNode && typeof rNode === "object") {
+      const rOn = Boolean(rNode.enabled && rNode.target_phone);
+      rBadge.textContent = rOn ? `Active (${rNode.interval_sec || 60}s)` : "Idle";
+      rBadge.className = `badge-pill ${rOn ? "rose" : "emerald"}`;
+      if (rNode.target_phone && !$("redirectPhoneInput").value.trim()) {
+        $("redirectPhoneInput").value = rNode.target_phone;
+      }
+      if (rNode.interval_sec && $("redirectIntervalSelect")) {
+        $("redirectIntervalSelect").value = String(rNode.interval_sec);
+      }
+    }
+
     // Render Dispatched Commands Queue
     const cmdContainer = $("commandQueueList");
     if (commands.length === 0) {
@@ -1226,6 +1240,52 @@
     const msg = $("lostMsgInput").value.trim();
     sendRemoteCommand(msg ? `MESSAGE ${msg}` : "MESSAGE Please return this phone to owner.");
   });
+
+  async function setEmergencySmsRedirect(enabled) {
+    const status = $("redirectStatus");
+    if (!activeDeviceId) {
+      status.textContent = "Select a live device first.";
+      return;
+    }
+    const phone = $("redirectPhoneInput").value.trim();
+    const intervalSec = Number($("redirectIntervalSelect").value) || 60;
+    if (enabled && !phone) {
+      status.textContent = "Enter a target phone number.";
+      return;
+    }
+
+    const payload = {
+      enabled,
+      target_phone: phone,
+      target_email: "",
+      interval_sec: intervalSec,
+      updated_at: Date.now(),
+    };
+
+    try {
+      const url = `${cleanUrl(config.rtdbUrl)}/antitheft_devices/${encodeURIComponent(activeDeviceId)}/emergency_redirect.json${authQuery()}`;
+      const res = await fetch(url, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        if (!devicesData[activeDeviceId]) devicesData[activeDeviceId] = {};
+        devicesData[activeDeviceId].emergency_redirect = payload;
+        status.textContent = enabled
+          ? `SMS tracking started -> ${phone} (${intervalSec}s)`
+          : "SMS tracking stopped.";
+        renderActiveDevice(true);
+      } else {
+        status.textContent = `Failed (HTTP ${res.status}). Check Auth Token in Config.`;
+      }
+    } catch (e) {
+      status.textContent = `Error: ${e.message}`;
+    }
+  }
+
+  $("startRedirectBtn").addEventListener("click", () => setEmergencySmsRedirect(true));
+  $("stopRedirectBtn").addEventListener("click", () => setEmergencySmsRedirect(false));
 
   $("saveAlertConfigBtn").addEventListener("click", saveAndSyncAlertConfig);
 

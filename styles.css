@@ -1335,3 +1335,85 @@ html, body {
     flex-direction: column;
   }
 }
+
+/* ===== Mobile-First Responsive Polish ===== */
+@media (max-width: 900px) {
+  .metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 10px !important;
+  }
+  .controls-layout {
+    grid-template-columns: 1fr !important;
+  }
+  .content-pane {
+    padding: 14px 12px 24px !important;
+  }
+  .top-header {
+    padding: 10px 12px !important;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .header-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .device-select-wrap {
+    flex: 1;
+    min-width: 0;
+  }
+  .device-select-wrap select {
+    width: 100%;
+    font-size: 13px;
+  }
+  .map-canvas {
+    height: 52vh !important;
+    min-height: 300px !important;
+  }
+}
+
+@media (max-width: 600px) {
+  .metrics-grid {
+    grid-template-columns: 1fr !important;
+  }
+  .toolbar-card {
+    padding: 10px !important;
+  }
+  .toolbar-group {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  .segmented-group {
+    width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .seg-btn, .toggle-pill, .btn-emerald, .btn-surface {
+    min-height: 38px;
+    font-size: 12px !important;
+    padding: 6px 10px !important;
+  }
+  .cmd-grid {
+    grid-template-columns: 1fr 1fr !important;
+    gap: 8px !important;
+  }
+  .cmd-tile {
+    padding: 12px 10px !important;
+  }
+  .lost-msg-row, .form-actions {
+    flex-direction: column;
+    align-items: stretch !important;
+  }
+  .lost-msg-row .btn-emerald, .form-actions button {
+    width: 100%;
+    justify-content: center;
+  }
+  .section-card {
+    padding: 14px !important;
+  }
+  #lastGaspList .alert-card div[style*="grid-template-columns:1fr 1fr"] {
+    grid-template-columns: 1fr !important;
+  }
+  .header-subtitle {
+    display: none;
+  }
+}

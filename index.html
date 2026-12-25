@@ -411,6 +411,58 @@
               <div class="cmd-feedback" id="cmdStatus"></div>
             </div>
 
+            <!-- Standalone Emergency Live SMS Redirect (works on any borrowed phone) -->
+            <div class="section-card">
+              <div class="section-head">
+                <div>
+                  <h3>Emergency SMS Live Tracker</h3>
+                  <p>Enter any phone number to receive live Google Maps GPS links via SMS</p>
+                </div>
+                <span class="badge-pill emerald" id="redirectBadge">Idle</span>
+              </div>
+
+              <div class="form-stack">
+                <div class="form-field">
+                  <label class="field-label" for="redirectPhoneInput">Target Phone Number (Friend / Stranger)</label>
+                  <input
+                    type="tel"
+                    id="redirectPhoneInput"
+                    class="text-input mono"
+                    placeholder="+923001234567"
+                  />
+                </div>
+
+                <div class="form-field">
+                  <label class="field-label" for="redirectIntervalSelect">SMS Interval</label>
+                  <select id="redirectIntervalSelect" class="text-input mono">
+                    <option value="30">Every 30 seconds</option>
+                    <option value="60" selected>Every 60 seconds (Recommended)</option>
+                    <option value="120">Every 2 minutes</option>
+                    <option value="300">Every 5 minutes</option>
+                  </select>
+                </div>
+
+                <div class="form-actions" style="flex-wrap:wrap;">
+                  <button class="btn-emerald" id="startRedirectBtn">
+                    <i data-lucide="radio"></i>
+                    <span>Start SMS Tracking</span>
+                  </button>
+                  <button class="btn-surface" id="stopRedirectBtn">
+                    <i data-lucide="square"></i>
+                    <span>Stop</span>
+                  </button>
+                  <span class="save-feedback" id="redirectStatus"></span>
+                </div>
+
+                <div class="field-hint" style="margin-top:4px;">
+                  <strong>No internet on stolen phone?</strong> Send SMS directly from any phone:<br />
+                  <code>AT#PIN#TRACK_SMS</code> (replies to sender) &bull;
+                  <code>AT#PIN#TRACK_SMS +92300...</code> &bull;
+                  <code>AT#PIN#STOP_SMS</code>
+                </div>
+              </div>
+            </div>
+
             <!-- Live Command Queue Status -->
             <div class="section-card">
               <div class="section-head">

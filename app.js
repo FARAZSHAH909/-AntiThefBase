@@ -747,16 +747,29 @@
 
     const rNode = dev.emergency_redirect;
     const rBadge = $("redirectBadge");
-    if (rBadge && rNode && typeof rNode === "object") {
-      const rOn = Boolean(rNode.enabled && rNode.target_phone);
-      rBadge.textContent = rOn ? `Active (${rNode.interval_sec || 60}s)` : "Idle";
+    const rBtn = $("toggleRedirectBtn");
+    const rLabel = $("toggleRedirectLabel");
+    const rStatus = $("redirectStatus");
+    const rOn = Boolean(rNode && rNode.enabled && rNode.target_phone);
+    if (rBadge) {
+      rBadge.textContent = rOn ? `ACTIVE • ${rNode.interval_sec || 60}s` : "IDLE";
       rBadge.className = `badge-pill ${rOn ? "rose" : "emerald"}`;
-      if (rNode.target_phone && !$("redirectPhoneInput").value.trim()) {
-        $("redirectPhoneInput").value = rNode.target_phone;
-      }
-      if (rNode.interval_sec && $("redirectIntervalSelect")) {
-        $("redirectIntervalSelect").value = String(rNode.interval_sec);
-      }
+    }
+    if (rBtn && rLabel) {
+      rBtn.className = rOn ? "btn-danger" : "btn-emerald";
+      rBtn.dataset.active = rOn ? "true" : "false";
+      rLabel.textContent = rOn ? "Stop SMS Tracking" : "Start SMS Tracking";
+    }
+    if (rNode && rNode.target_phone && !$("redirectPhoneInput").value.trim()) {
+      $("redirectPhoneInput").value = rNode.target_phone;
+    }
+    if (rNode && rNode.interval_sec && $("redirectIntervalSelect")) {
+      $("redirectIntervalSelect").value = String(rNode.interval_sec);
+    }
+    if (rStatus && rOn) {
+      rStatus.textContent = `Sending live GPS SMS to ${rNode.target_phone} every ${rNode.interval_sec || 60}s`;
+    } else if (rStatus && rStatus.textContent.startsWith("Sending live")) {
+      rStatus.textContent = "SMS tracking stopped.";
     }
 
     // Render Dispatched Commands Queue
@@ -1284,8 +1297,10 @@
     }
   }
 
-  $("startRedirectBtn").addEventListener("click", () => setEmergencySmsRedirect(true));
-  $("stopRedirectBtn").addEventListener("click", () => setEmergencySmsRedirect(false));
+  $("toggleRedirectBtn").addEventListener("click", () => {
+    const isCurrentlyOn = $("toggleRedirectBtn").dataset.active === "true";
+    setEmergencySmsRedirect(!isCurrentlyOn);
+  });
 
   $("saveAlertConfigBtn").addEventListener("click", saveAndSyncAlertConfig);
 

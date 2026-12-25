@@ -1417,3 +1417,28 @@ html, body {
     display: none;
   }
 }
+
+.btn-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: 1px solid rgba(244, 63, 94, 0.5);
+  background: linear-gradient(135deg, #e11d48, #be123c);
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.12s ease, opacity 0.15s ease;
+}
+.btn-danger:hover {
+  opacity: 0.92;
+}
+.btn-danger:active {
+  transform: scale(0.98);
+}
+.btn-danger svg {
+  width: 15px;
+  height: 15px;
+}

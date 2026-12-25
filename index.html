@@ -72,6 +72,11 @@
           <i data-lucide="settings"></i>
           <span>Config &amp; Alerts</span>
         </button>
+        <button class="nav-item" data-view="lastgasp">
+          <i data-lucide="activity"></i>
+          <span>Last-Gasp Vault</span>
+          <span class="nav-badge" id="navLastGaspBadge" hidden>0</span>
+        </button>
       </nav>
 
       <!-- Sidebar Footer -->
@@ -544,6 +549,21 @@
                 </button>
                 <span class="save-feedback" id="configSavedFeedback"></span>
               </div>
+            </div>
+          </div>
+        </section>
+        <!-- VIEW 5: LAST-GASP FORENSIC VAULT (Dedicated node: antitheft_devices/<id>/last_gasp) -->
+        <section class="view-section" id="view-lastgasp">
+          <div class="section-card">
+            <div class="section-head">
+              <div>
+                <h3>Last-Gasp Emergency Vault</h3>
+                <p>Full hardware, battery, carrier, Android ID, Wi-Fi &amp; GPS snapshots from <code>antitheft_devices/&lt;id&gt;/last_gasp</code></p>
+              </div>
+              <span class="badge-pill amber" id="lastGaspSummaryBadge">0 Snapshots</span>
+            </div>
+            <div class="alerts-grid" id="lastGaspList">
+              <div class="empty-box">No Last-Gasp emergency snapshots recorded for this device yet.</div>
             </div>
           </div>
         </section>

@@ -370,6 +370,14 @@
             .sort((a, b) => b.requested_at - a.requested_at)
         : [];
 
+    // Last-Gasp Forensic Snapshots (dedicated node)
+    const lastGasps =
+      dev.last_gasp && typeof dev.last_gasp === "object"
+        ? Object.entries(dev.last_gasp)
+            .map(([k, g]) => ({ id: k, ...g, timestamp: Number(g?.timestamp || k || 0) }))
+            .sort((a, b) => b.timestamp - a.timestamp)
+        : [];
+
     // Avoid redundant DOM churn when polling returns identical snapshot
     const renderSig = JSON.stringify({
       activeDeviceId,
@@ -381,6 +389,7 @@
       latestTs: latest?.timestamp,
       histLen: filteredHistoryAsc.length,
       alertLen: alerts.length,
+      lgLen: lastGasps.length,
       cmdSig: commands.slice(0, 10).map((c) => `${c.id}:${c.status}`).join(","),
     });
 
@@ -407,6 +416,16 @@
       navBadge.hidden = false;
     } else {
       navBadge.hidden = true;
+    }
+
+    const lgBadge = $("navLastGaspBadge");
+    if (lgBadge) {
+      if (lastGasps.length > 0) {
+        lgBadge.textContent = String(lastGasps.length);
+        lgBadge.hidden = false;
+      } else {
+        lgBadge.hidden = true;
+      }
     }
 
     // Distance calculation on valid points
@@ -655,6 +674,75 @@
           }, 120);
         });
       });
+    }
+
+    // Render Last-Gasp Forensic Vault
+    const lgSummary = $("lastGaspSummaryBadge");
+    const lgContainer = $("lastGaspList");
+    if (lgSummary && lgContainer) {
+      lgSummary.textContent = `${lastGasps.length} Snapshot${lastGasps.length === 1 ? "" : "s"}`;
+      if (lastGasps.length === 0) {
+        lgContainer.innerHTML = `<div class="empty-box">No Last-Gasp emergency snapshots recorded for this device yet.</div>`;
+      } else {
+        lgContainer.innerHTML = lastGasps
+          .map((g) => {
+            const hasCoords = Number.isFinite(Number(g.lat)) && Number.isFinite(Number(g.lng)) && (Number(g.lat) !== 0 || Number(g.lng) !== 0);
+            const gmaps = hasCoords ? `https://www.google.com/maps?q=${Number(g.lat)},${Number(g.lng)}` : "";
+            const wifiList = Array.isArray(g.nearby_wifi) ? g.nearby_wifi.join(", ") : String(g.nearby_wifi || "None");
+            const timeStr = g.time_readable || formatFullDateTime(g.timestamp);
+            const chargingStr = g.charging ? "Charging" : "Discharging";
+            const modelStr = `${g.manufacturer || ""} ${g.model || ""}`.trim() || "Unknown";
+            return `
+              <div class="alert-card">
+                <div class="alert-card-top">
+                  <span class="alert-type">${escapeHtml(String(g.trigger || "LAST_GASP").toUpperCase())}</span>
+                  <span class="alert-bat">Bat ${g.battery_pct ?? "--"}% • ${escapeHtml(chargingStr)}</span>
+                </div>
+                <div class="alert-meta" style="margin-bottom:8px;">${escapeHtml(timeStr)} (${escapeHtml(formatTimeAgo(g.timestamp))})</div>
+                <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;font-size:12px;color:#cbd5e1;line-height:1.45;">
+                  <div><strong style="color:#94a3b8;">Model:</strong> ${escapeHtml(modelStr)}</div>
+                  <div><strong style="color:#94a3b8;">Device:</strong> ${escapeHtml(g.device || g.product || "--")}</div>
+                  <div><strong style="color:#94a3b8;">Hardware:</strong> ${escapeHtml(g.hardware || "--")}</div>
+                  <div><strong style="color:#94a3b8;">Android:</strong> ${escapeHtml(g.android_version || "--")} (API ${escapeHtml(g.sdk_int ?? "--")})</div>
+                  <div><strong style="color:#94a3b8;">Patch:</strong> ${escapeHtml(g.security_patch || "--")}</div>
+                  <div><strong style="color:#94a3b8;">Network:</strong> ${escapeHtml(g.network || "--")}</div>
+                  <div><strong style="color:#94a3b8;">Android ID:</strong> <span class="mono">${escapeHtml(g.android_id || "--")}</span></div>
+                  <div><strong style="color:#94a3b8;">IMEI:</strong> <span class="mono">${escapeHtml(g.imei || "--")}</span></div>
+                  <div><strong style="color:#94a3b8;">Carrier:</strong> ${escapeHtml(g.network_operator || "--")}</div>
+                  <div><strong style="color:#94a3b8;">SIM:</strong> ${escapeHtml(g.sim_operator || "--")} ${g.sim_country_iso ? `(${escapeHtml(g.sim_country_iso)})` : ""}</div>
+                  <div style="grid-column:1 / -1;"><strong style="color:#94a3b8;">Nearby Wi-Fi:</strong> ${escapeHtml(wifiList || "None")}</div>
+                  <div style="grid-column:1 / -1;"><strong style="color:#94a3b8;">GPS:</strong> ${hasCoords ? `${Number(g.lat).toFixed(6)}, ${Number(g.lng).toFixed(6)} (±${Math.round(Number(g.accuracy_m || 0))}m)` : "Unavailable"}</div>
+                </div>
+                ${hasCoords ? `
+                  <div class="alert-actions" style="margin-top:10px;">
+                    <button class="table-btn lg-map-btn" data-lat="${Number(g.lat)}" data-lng="${Number(g.lng)}" data-details="${escapeHtml(String(g.trigger || "Last-Gasp") + " • " + modelStr)}">Show on Map</button>
+                    <a class="table-btn gmaps" href="${gmaps}" target="_blank" rel="noopener noreferrer">Google Maps</a>
+                  </div>
+                ` : ""}
+              </div>
+            `;
+          })
+          .join("");
+
+        lgContainer.querySelectorAll(".lg-map-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const lat = Number(btn.dataset.lat);
+            const lng = Number(btn.dataset.lng);
+            switchView("tracker");
+            followLive = false;
+            localStorage.setItem(STORAGE_KEYS.follow, "false");
+            $("toggleFollowBtn").classList.remove("active");
+            setTimeout(() => {
+              map.invalidateSize();
+              map.setView([lat, lng], 18, { animate: true });
+              L.popup()
+                .setLatLng([lat, lng])
+                .setContent(`<div style="color:#0f172a;font-size:12px;"><b>Last-Gasp Location</b><br>${escapeHtml(btn.dataset.details)}</div>`)
+                .openOn(map);
+            }, 120);
+          });
+        });
+      }
     }
 
     // Render Dispatched Commands Queue
@@ -983,6 +1071,7 @@
       alerts: ["Intruder & Security Alerts", "Tamper events, failed unlock snapshots, and unauthorized access logs"],
       controls: ["Remote Device Command Center", "Send instant lock, siren, capture, and stealth instructions over Firebase RTDB"],
       config: ["Config & Alerts", "Control alert email, emergency redirect phone, Apps Script URL, SMS PIN & Firebase RTDB"],
+      lastgasp: ["Last-Gasp Emergency Vault", "Forensic hardware, battery, carrier, Android ID, Wi-Fi & GPS emergency snapshots"],
     };
     const [t, sub] = titles[viewName] || titles.tracker;
     $("pageTitle").textContent = t;

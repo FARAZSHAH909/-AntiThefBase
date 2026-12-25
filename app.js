@@ -21,11 +21,33 @@
 
   let sessionRole = localStorage.getItem(STORAGE_KEYS.sessionRole) || ""; // "device" | "admin"
   let lockedDeviceId = localStorage.getItem(STORAGE_KEYS.sessionDeviceId) || "";
+  // Held in sessionStorage only so we can cryptographically verify ATLOC relay signatures in-browser
+  let sessionPairingKey = sessionStorage.getItem("at_session_pkey") || "";
+  const relaySigCache = new Map(); // cacheKey -> "verified" | "invalid"
 
   async function sha256Hex(raw) {
     const normalized = String(raw || "").trim().toUpperCase().replace(/[-\s]/g, "");
     const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized));
     return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function verifyRelayPacketSig(deviceId, rawPacket) {
+    if (!sessionPairingKey || !rawPacket || !rawPacket.relay_sig) return "unverified";
+    const ts = Number(rawPacket.timestamp || 0);
+    const lat = Number(rawPacket.lat ?? rawPacket.latitude);
+    const lng = Number(rawPacket.lng ?? rawPacket.longitude);
+    const sig = String(rawPacket.relay_sig || "").trim().toUpperCase();
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || !ts || !sig) return "invalid";
+    const cacheKey = `${deviceId}|${ts}|${sig}`;
+    if (relaySigCache.has(cacheKey)) return relaySigCache.get(cacheKey);
+    const normKey = String(sessionPairingKey).trim().toUpperCase().replace(/[-\s]/g, "");
+    const coords = `${lat.toFixed(6)},${lng.toFixed(6)}`;
+    const material = `${String(deviceId).trim()}|${normKey}|${ts}|${coords}`;
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
+    const computed = Array.from(new Uint8Array(buf)).slice(0, 4).map((b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+    const verdict = computed === sig ? "verified" : "invalid";
+    relaySigCache.set(cacheKey, verdict);
+    return verdict;
   }
 
   function deviceCfgKey(id, field) {
@@ -193,6 +215,10 @@
       fakeShutdown: typeof raw.fake_shutdown === "boolean" ? raw.fake_shutdown : null,
       timestamp: ts,
       isClockValid,
+      source: String(raw.source || raw.provider || "direct"),
+      relayedFrom: raw.relayed_from ? String(raw.relayed_from) : "",
+      relayedByDevice: raw.relayed_by_device ? String(raw.relayed_by_device) : "",
+      relaySig: raw.relay_sig ? String(raw.relay_sig).toUpperCase() : "",
     };
   }
 
@@ -379,6 +405,37 @@
         if (pt) historyMap.set(pt.timestamp, pt);
       }
     }
+
+    // Merge SMS-Relay offline GPS packets (cryptographically reject tampered packets when unlocked via Pairing Key)
+    const relayPoints = [];
+    if (dev.relay_locations && typeof dev.relay_locations === "object") {
+      let needsAsyncVerify = false;
+      for (const [k, v] of Object.entries(dev.relay_locations)) {
+        const pt = normalizePoint(v, k);
+        if (!pt) continue;
+        pt.source = "sms_relay";
+        pt.trigger = "sms_relay";
+        const cacheKey = `${activeDeviceId}|${pt.timestamp}|${pt.relaySig}`;
+        const status = sessionPairingKey ? (relaySigCache.get(cacheKey) || "pending") : "unverified";
+        if (status === "pending") {
+          needsAsyncVerify = true;
+          verifyRelayPacketSig(activeDeviceId, v).then(() => renderActiveDevice(true));
+        }
+        if (status === "invalid") {
+          continue; // silently drop forged/spoofed relay location!
+        }
+        pt.relayVerified = status === "verified";
+        relayPoints.push(pt);
+        if (!historyMap.has(pt.timestamp)) {
+          historyMap.set(pt.timestamp, pt);
+        }
+      }
+      if (needsAsyncVerify) {
+        // async re-render triggered after Web Crypto digest resolves
+      }
+    }
+    relayPoints.sort((a, b) => b.timestamp - a.timestamp);
+
     if (currentPt) {
       historyMap.set(currentPt.timestamp, currentPt);
     }
@@ -387,11 +444,11 @@
     const allAsc = Array.from(historyMap.values()).sort((a, b) => a.timestamp - b.timestamp);
     const validAsc = allAsc.filter((p) => p.isClockValid);
     const latestValid = validAsc[validAsc.length - 1] || currentPt || allAsc[allAsc.length - 1] || null;
-    // Prefer dev.location only if its clock is valid or no valid newer history point exists
+    // Prefer whichever valid fix is genuinely newest (direct OR verified SMS Relay)
     const latest =
-      currentPt && (currentPt.isClockValid || validAsc.length === 0)
+      currentPt && currentPt.isClockValid && (!latestValid || currentPt.timestamp >= latestValid.timestamp)
         ? currentPt
-        : latestValid;
+        : latestValid || currentPt;
 
     filteredHistoryAsc = filterByRange(allAsc, latest);
 
@@ -635,10 +692,11 @@
               <td>
                 <div class="cell-main">
                   ${isCurrent ? `<span class="live-tag">LIVE</span>` : ""}
+                  ${pt.source === "sms_relay" ? `<span class="warn-tag" style="background:rgba(56,189,248,0.2);color:#38bdf8;">${pt.relayVerified ? "RELAY VERIFIED" : "SMS RELAY"}</span>` : ""}
                   ${!pt.isClockValid ? `<span class="warn-tag">PRE-NTP</span>` : ""}
                   ${escapeHtml(formatFullDateTime(pt.timestamp))}
                 </div>
-                <div class="cell-sub">${escapeHtml(formatTimeAgo(pt.timestamp))}</div>
+                <div class="cell-sub">${escapeHtml(formatTimeAgo(pt.timestamp))}${pt.relayedFrom ? ` • from ${escapeHtml(pt.relayedFrom)}` : ""}</div>
               </td>
               <td class="mono" style="color:#6ee7b7;">${pt.lat.toFixed(6)}, ${pt.lng.toFixed(6)}</td>
               <td>
@@ -798,7 +856,7 @@
     const rBtn = $("toggleRedirectBtn");
     const rLabel = $("toggleRedirectLabel");
     const rStatus = $("redirectStatus");
-    const rOn = Boolean(rNode && rNode.enabled && rNode.target_phone);
+    const rOn = Boolean(rNode && rNode.enabled && (rNode.target_phone || rNode.relay_phone));
     if (rBadge) {
       rBadge.textContent = rOn ? `ACTIVE • ${rNode.interval_sec || 60}s` : "IDLE";
       rBadge.className = `badge-pill ${rOn ? "rose" : "emerald"}`;
@@ -815,13 +873,78 @@
     if (rNode && rNode.target_phone && !$("redirectPhoneInput").value.trim()) {
       $("redirectPhoneInput").value = rNode.target_phone;
     }
+    if ($("redirectRelayPhoneInput") && rNode && rNode.relay_phone && !$("redirectRelayPhoneInput").value.trim()) {
+      $("redirectRelayPhoneInput").value = rNode.relay_phone;
+    }
     if (rNode && rNode.interval_sec && $("redirectIntervalSelect")) {
       $("redirectIntervalSelect").value = String(rNode.interval_sec);
     }
     if (rStatus && rOn) {
-      rStatus.textContent = `Sending live GPS SMS to ${rNode.target_phone} every ${rNode.interval_sec || 60}s`;
+      const destParts = [];
+      if (rNode.target_phone) destParts.push(rNode.target_phone);
+      if (rNode.relay_phone) destParts.push(`Relay: ${rNode.relay_phone}`);
+      rStatus.textContent = `Sending live GPS SMS to ${destParts.join(" + ")} every ${rNode.interval_sec || 60}s`;
     } else if (rStatus && rStatus.textContent.startsWith("Sending live")) {
       rStatus.textContent = "SMS tracking stopped.";
+    }
+
+    // Render SMS Relay Activity card (strictly owner-authenticated view)
+    const relayCountBadge = $("relayCountBadge");
+    const relayList = $("relayActivityList");
+    if (relayCountBadge) {
+      relayCountBadge.textContent = `${relayPoints.length} Fix${relayPoints.length === 1 ? "" : "es"}`;
+    }
+    if (relayList) {
+      if (relayPoints.length === 0) {
+        relayList.innerHTML = `<div class="empty-box">No SMS relay locations received yet.</div>`;
+      } else {
+        relayList.innerHTML = relayPoints
+          .slice(0, 30)
+          .map((rp) => {
+            const gmaps = `https://www.google.com/maps?q=${rp.lat},${rp.lng}`;
+            const badge = rp.relayVerified
+              ? `<span class="live-tag" style="background:rgba(16,185,129,0.2);color:#34d399;">VERIFIED KEY</span>`
+              : `<span class="warn-tag" style="background:rgba(56,189,248,0.2);color:#38bdf8;">VIA SMS RELAY</span>`;
+            return `
+              <div class="alert-item">
+                <div class="alert-top">
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    ${badge}
+                    <strong style="color:#f1f5f9;">${escapeHtml(formatFullDateTime(rp.timestamp))}</strong>
+                  </div>
+                  <span class="mono" style="font-size:11px;color:#94a3b8;">${rp.battery >= 0 ? `${rp.battery}%` : "--"} • ${escapeHtml(rp.network)}</span>
+                </div>
+                <div class="alert-meta" style="margin-top:6px;display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:#cbd5e1;">
+                  <span><strong style="color:#94a3b8;">From:</strong> <span class="mono">${escapeHtml(rp.relayedFrom || "unknown")}</span></span>
+                  <span><strong style="color:#94a3b8;">Coords:</strong> <span class="mono" style="color:#6ee7b7;">${rp.lat.toFixed(6)}, ${rp.lng.toFixed(6)}</span></span>
+                </div>
+                <div class="alert-actions" style="margin-top:8px;">
+                  <button class="table-btn relay-map-btn" data-lat="${rp.lat}" data-lng="${rp.lng}" data-ts="${rp.timestamp}" data-from="${escapeHtml(rp.relayedFrom || "unknown")}">Show on Map</button>
+                  <a class="table-btn gmaps" href="${gmaps}" target="_blank" rel="noopener noreferrer">Google Maps</a>
+                </div>
+              </div>
+            `;
+          })
+          .join("");
+        relayList.querySelectorAll(".relay-map-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const lat = Number(btn.dataset.lat);
+            const lng = Number(btn.dataset.lng);
+            switchView("tracker");
+            followLive = false;
+            localStorage.setItem(STORAGE_KEYS.follow, "false");
+            $("toggleFollowBtn").classList.remove("active");
+            setTimeout(() => {
+              map.invalidateSize();
+              map.setView([lat, lng], 17, { animate: true });
+              L.popup()
+                .setLatLng([lat, lng])
+                .setContent(`<div style="color:#0f172a;font-size:12px;"><b>Via SMS Relay</b><br>From: ${escapeHtml(btn.dataset.from)}<br>${escapeHtml(formatFullDateTime(btn.dataset.ts))}</div>`)
+                .openOn(map);
+            }, 120);
+          });
+        });
+      }
     }
 
     // Render Dispatched Commands Queue
@@ -1316,15 +1439,17 @@
       return;
     }
     const phone = $("redirectPhoneInput").value.trim();
+    const relayPhone = ($("redirectRelayPhoneInput")?.value || "").trim();
     const intervalSec = Number($("redirectIntervalSelect").value) || 60;
-    if (enabled && !phone) {
-      status.textContent = "Enter a target phone number.";
+    if (enabled && !phone && !relayPhone) {
+      status.textContent = "Enter a target phone or trusted relay phone number.";
       return;
     }
 
     const payload = {
       enabled,
-      target_phone: phone,
+      target_phone: enabled ? phone : "",
+      relay_phone: enabled ? relayPhone : "",
       target_email: "",
       interval_sec: intervalSec,
       updated_at: Date.now(),
@@ -1340,8 +1465,11 @@
       if (res.ok) {
         if (!devicesData[activeDeviceId]) devicesData[activeDeviceId] = {};
         devicesData[activeDeviceId].emergency_redirect = payload;
+        const destParts = [];
+        if (phone) destParts.push(phone);
+        if (relayPhone) destParts.push(`Relay: ${relayPhone}`);
         status.textContent = enabled
-          ? `SMS tracking started -> ${phone} (${intervalSec}s)`
+          ? `SMS tracking started -> ${destParts.join(" + ")} (${intervalSec}s)`
           : "SMS tracking stopped.";
         renderActiveDevice(true);
       } else {
@@ -1426,9 +1554,18 @@
         for (const [id, dev] of Object.entries(all)) {
           const keyHash = dev?.status?.pairing_key_hash;
           const pinHash = dev?.status?.web_pin_hash;
-          if ((typeof keyHash === "string" && keyHash.trim().toLowerCase() === enteredHash)
-              || (typeof pinHash === "string" && pinHash.trim().toLowerCase() === enteredHash)) {
+          const matchedKey = typeof keyHash === "string" && keyHash.trim().toLowerCase() === enteredHash;
+          const matchedPin = typeof pinHash === "string" && pinHash.trim().toLowerCase() === enteredHash;
+          if (matchedKey || matchedPin) {
             matchedId = id;
+            if (matchedKey) {
+              sessionPairingKey = raw.trim().toUpperCase().replace(/[-\s]/g, "");
+              sessionStorage.setItem("at_session_pkey", sessionPairingKey);
+            } else {
+              sessionPairingKey = "";
+              sessionStorage.removeItem("at_session_pkey");
+            }
+            relaySigCache.clear();
             break;
           }
         }
@@ -1469,11 +1606,15 @@
     sessionRole = "";
     lockedDeviceId = "";
     activeDeviceId = "";
+    sessionPairingKey = "";
+    relaySigCache.clear();
     devicesData = {};
+    sessionStorage.removeItem("at_session_pkey");
     localStorage.removeItem(STORAGE_KEYS.sessionRole);
     localStorage.removeItem(STORAGE_KEYS.sessionDeviceId);
     localStorage.removeItem(STORAGE_KEYS.device);
     $("redirectPhoneInput").value = "";
+    if ($("redirectRelayPhoneInput")) $("redirectRelayPhoneInput").value = "";
     $("alertEmailInput").value = "";
     $("alertPhoneInput").value = "";
     $("alertScriptUrlInput").value = "";

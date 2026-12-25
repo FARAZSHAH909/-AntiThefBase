@@ -474,6 +474,18 @@
                   class="text-input mono"
                   placeholder="03001234567"
                 />
+                <span class="field-hint">Receives a standard Google Maps link + 1-tap live map link via SMS.</span>
+              </div>
+
+              <div class="form-field">
+                <label class="field-label" for="redirectRelayPhoneInput">Trusted Relay Phone (StealthApp Installed — Optional)</label>
+                <input
+                  type="tel"
+                  id="redirectRelayPhoneInput"
+                  class="text-input mono"
+                  placeholder="03111234567 (family / trusted device)"
+                />
+                <span class="field-hint">Receives a signed silent <code>ATLOC|</code> packet and uploads offline GPS strictly to <strong>your</strong> dashboard. Hidden from relay phone UI.</span>
               </div>
 
               <div class="form-field">
@@ -498,8 +510,21 @@
                 <strong>Stolen phone has no internet?</strong> Send SMS directly from any phone:<br />
                 <code>AT#PIN#TRACK_SMS</code> (sends live GPS back to sender)<br />
                 <code>AT#PIN#TRACK_SMS 03001234567</code> (redirects SMS to any number)<br />
-                <code>AT#PIN#STOP_SMS</code> (stops SMS tracking)
+                <code>AT#PIN#STOP_SMS</code> (stops SMS tracking immediately)
               </div>
+            </div>
+          </div>
+
+          <div class="section-card config-card" style="margin-top:16px;">
+            <div class="section-head">
+              <div>
+                <h3>SMS Relay Activity (Offline GPS Bridge)</h3>
+                <p>Locations captured silently via your Trusted Relay Phone when the stolen device had no internet — visible only after signing in with your matching key.</p>
+              </div>
+              <span class="badge-pill emerald" id="relayCountBadge">0 Fixes</span>
+            </div>
+            <div id="relayActivityList" class="alert-list">
+              <div class="empty-box">No SMS relay locations received yet.</div>
             </div>
           </div>
         </section>

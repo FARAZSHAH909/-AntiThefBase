@@ -1424,8 +1424,10 @@
       let matchedId = "";
       if (all && typeof all === "object") {
         for (const [id, dev] of Object.entries(all)) {
-          const h = dev?.status?.pairing_key_hash;
-          if (typeof h === "string" && h.trim().toLowerCase() === enteredHash) {
+          const keyHash = dev?.status?.pairing_key_hash;
+          const pinHash = dev?.status?.web_pin_hash;
+          if ((typeof keyHash === "string" && keyHash.trim().toLowerCase() === enteredHash)
+              || (typeof pinHash === "string" && pinHash.trim().toLowerCase() === enteredHash)) {
             matchedId = id;
             break;
           }

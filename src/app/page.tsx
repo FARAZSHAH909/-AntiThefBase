@@ -6,7 +6,8 @@ import {
   Shield, MapPin, AlertTriangle, Terminal, Radio, Settings, Users,
   Lock, Siren, VolumeX, Camera, PowerOff, EyeOff, Eye, RefreshCw,
   Download, Navigation, Play, Pause, Maximize2, Minimize2, Plus, Copy,
-  LogOut, Cpu, CheckCircle2, Smartphone, Crosshair, Scan
+  LogOut, Cpu, CheckCircle2, Smartphone, Crosshair, Scan, Trash2,
+  KeyRound, ChevronDown, ChevronUp, Battery, Wifi
 } from "lucide-react";
 import {
   DEFAULT_RTDB, sha256Hex, verifyRelaySignature, generateJoinCode,
@@ -17,17 +18,18 @@ import type { MapPoint } from "@/components/LeafletMap";
 const LeafletMap = dynamic(() => import("@/components/LeafletMap"), { ssr: false });
 
 type ViewKey = "family" | "tracker" | "smstracker" | "controls" | "alerts" | "lastgasp" | "config";
+type GateTab = "family" | "manual";
 
 const GUARD_FIELDS = [
-  { key: "armed", label: "Master Protection Armed" },
-  { key: "feat_tracking", label: "GPS Location Tracking" },
-  { key: "feat_intruder", label: "Intruder Capture" },
-  { key: "feat_sim", label: "SIM Watchdog" },
-  { key: "feat_remote", label: "Remote Control" },
-  { key: "feat_snatch", label: "Snatch Guard" },
-  { key: "feat_charger", label: "Charger Guard" },
-  { key: "feat_geofence", label: "Geofence Safe Zone" },
-  { key: "feat_last_gasp", label: "Last-Gasp Emergency Alert" },
+  { key: "armed", label: "Master Protection Armed", desc: "Continuous GPS & tamper guards" },
+  { key: "feat_tracking", label: "GPS Location Tracking", desc: "Live route & history sync" },
+  { key: "feat_intruder", label: "Intruder Capture", desc: "Wrong PIN photo & email alert" },
+  { key: "feat_sim", label: "SIM Watchdog", desc: "Alert on SIM swap/removal" },
+  { key: "feat_remote", label: "Remote Control", desc: "Lock, siren & locate commands" },
+  { key: "feat_snatch", label: "Snatch Guard", desc: "Sudden grab/pull detection" },
+  { key: "feat_charger", label: "Charger Guard", desc: "Unplug alarm trigger" },
+  { key: "feat_geofence", label: "Geofence Safe Zone", desc: "Alert when leaving zone" },
+  { key: "feat_last_gasp", label: "Last-Gasp Alert", desc: "Final snapshot before shutoff" },
 ];
 
 export default function DashboardPage() {
@@ -37,17 +39,22 @@ export default function DashboardPage() {
   const [familyId, setFamilyId] = useState("");
   const [familyData, setFamilyData] = useState<any>(null);
   const [sessionPairingKey, setSessionPairingKey] = useState("");
+
+  // Dual-mode login gate state
+  const [gateTab, setGateTab] = useState<GateTab>("family");
   const [accessInput, setAccessInput] = useState("");
   const [accessError, setAccessError] = useState("");
   const [showCreateFam, setShowCreateFam] = useState(false);
   const [newFamName, setNewFamName] = useState("");
-  const [createdCreds, setCreatedCreds] = useState<{ code: string; adminKey: string } | null>(null);
+  const [createdCreds, setCreatedCreds] = useState<{ code: string; adminKey: string; name: string } | null>(null);
+  const [credsCopied, setCredsCopied] = useState("");
 
   const [devices, setDevices] = useState<Record<string, any>>({});
   const [activeDeviceId, setActiveDeviceId] = useState("");
   const [activeView, setActiveView] = useState<ViewKey>("tracker");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [online, setOnline] = useState(false);
+  const [confirmDeleteFam, setConfirmDeleteFam] = useState(false);
 
   // Map states
   const [layer, setLayer] = useState("hybrid");
@@ -81,6 +88,14 @@ export default function DashboardPage() {
   const [cfgPhone, setCfgPhone] = useState("");
   const [cfgScript, setCfgScript] = useState("");
   const [cfgPin, setCfgPin] = useState("");
+  const [cfgShowPinEdit, setCfgShowPinEdit] = useState(false);
+  const [showAdvRelay, setShowAdvRelay] = useState(false);
+  const [showFamAdvRelay, setShowFamAdvRelay] = useState(false);
+  const [famEmail, setFamEmail] = useState("");
+  const [famPhone, setFamPhone] = useState("");
+  const [famScript, setFamScript] = useState("");
+  const [famPin, setFamPin] = useState("");
+  const [famShowPinEdit, setFamShowPinEdit] = useState(false);
   const [cfgFeedback, setCfgFeedback] = useState("");
   const [famFeedback, setFamFeedback] = useState("");
 
@@ -102,8 +117,9 @@ export default function DashboardPage() {
     const pair = (params.get("pair") || "").trim();
     if (pair) {
       try { window.history.replaceState({}, document.title, window.location.pathname); } catch {}
+      setGateTab("manual");
       setAccessInput(pair);
-      unlockWithKey(pair);
+      unlockWithKey(pair, "manual");
     }
   }, []);
 
@@ -130,14 +146,27 @@ export default function DashboardPage() {
           const fData = await fRes.json();
           const allDevs = (await dRes.json()) || {};
           setFamilyData(fData || null);
-          const memberIds = Object.keys(fData?.members || {});
+          const membersObj = fData?.members || {};
           const scoped: Record<string, any> = {};
-          memberIds.forEach((id) => {
-            if (allDevs[id]) scoped[id] = allDevs[id];
+          Object.entries<any>(membersObj).forEach(([id, meta]) => {
+            const dev = allDevs[id];
+            if (!dev) return;
+            const st = dev?.status || {};
+            const joinedAt = Number(meta?.joined_at || 0);
+            const lastSeen = Number(st.last_seen || 0);
+            // Ghost guard: if phone explicitly switched back to personal & cleared family_id after joining, exclude it
+            const explicitlyLeft =
+              st.app_mode === "personal" &&
+              (!st.family_id || String(st.family_id).toUpperCase() !== familyId.toUpperCase()) &&
+              lastSeen >= joinedAt;
+            if (!explicitlyLeft) {
+              scoped[id] = dev;
+            }
           });
           setDevices(scoped);
           setOnline(true);
-          setActiveDeviceId((prev) => (prev && scoped[prev] ? prev : memberIds[0] || ""));
+          const validIds = Object.keys(scoped);
+          setActiveDeviceId((prev) => (prev && scoped[prev] ? prev : validIds[0] || ""));
         }
         return;
       }
@@ -167,23 +196,38 @@ export default function DashboardPage() {
 
   const activeDev = activeDeviceId ? devices[activeDeviceId] : null;
 
-  // Sync form inputs when active device changes
+  // Sync device config inputs when active device changes
   useEffect(() => {
     if (!activeDev) return;
     const c = activeDev.config || {};
     setCfgEmail(c.owner_email || "");
     setCfgPhone(c.trusted_phone || "");
     setCfgScript(c.apps_script_url || "");
+    setCfgPin("");
+    setCfgShowPinEdit(false);
     const r = activeDev.emergency_redirect || {};
     if (r.target_phone) setTargetPhone(r.target_phone);
     if (r.relay_phone) setRelayPhone(r.relay_phone);
     if (r.interval_sec) setSmsInterval(Number(r.interval_sec));
   }, [activeDeviceId]);
 
-  async function unlockWithKey(overrideKey?: string) {
+  // Sync family defaults inputs when family changes
+  useEffect(() => {
+    const d = familyData?.defaults || {};
+    if (d.owner_email && !famEmail) setFamEmail(d.owner_email);
+    if (d.trusted_phone && !famPhone) setFamPhone(d.trusted_phone);
+    if (d.apps_script_url && !famScript) setFamScript(d.apps_script_url);
+  }, [familyData?.join_code]);
+
+  async function unlockWithKey(overrideKey?: string, preferredTab?: GateTab) {
     const raw = (overrideKey ?? accessInput).trim();
+    const modeTab = preferredTab ?? gateTab;
     if (!raw) {
-      setAccessError("Enter your Pairing Key, Family Admin Key, or Emergency Web PIN.");
+      setAccessError(
+        modeTab === "family"
+          ? "Enter your Family Admin Key (e.g. ABCD-EFGH)."
+          : "Enter your Device Pairing Key or Emergency Web PIN."
+      );
       return;
     }
     setAccessError("Verifying...");
@@ -191,7 +235,7 @@ export default function DashboardPage() {
       const hash = await sha256Hex(raw);
       const base = rtdbUrl.replace(/\/+$/, "");
 
-      // 1. Super Admin
+      // 1. Super Admin (works on either tab)
       try {
         const aRes = await fetch(`${base}/antitheft_admin/key_hash.json`, { cache: "no-store" });
         if (aRes.ok) {
@@ -201,34 +245,40 @@ export default function DashboardPage() {
             setSessionRole("admin");
             setAccessInput("");
             setAccessError("");
-            setActiveView("tracker");
+            setActiveView("family");
             return;
           }
         }
       } catch {}
 
-      // 2. Family Admin Key
-      try {
-        const fRes = await fetch(`${base}/antitheft_families.json`, { cache: "no-store" });
-        if (fRes.ok) {
-          const fams = (await fRes.json()) || {};
-          for (const [fId, fam] of Object.entries<any>(fams)) {
-            if (typeof fam?.admin_key_hash === "string" && fam.admin_key_hash.trim().toLowerCase() === hash) {
-              localStorage.setItem("at_nx_role", "family");
-              localStorage.setItem("at_nx_fam", fId);
-              setSessionRole("family");
-              setFamilyId(fId);
-              setFamilyData(fam);
-              setAccessInput("");
-              setAccessError("");
-              setActiveView("family");
-              return;
+      // 2. Family Admin Key (prioritized on Family Login tab, supported on both)
+      if (modeTab === "family" || !overrideKey) {
+        try {
+          const fRes = await fetch(`${base}/antitheft_families.json`, { cache: "no-store" });
+          if (fRes.ok) {
+            const fams = (await fRes.json()) || {};
+            for (const [fId, fam] of Object.entries<any>(fams)) {
+              if (typeof fam?.admin_key_hash === "string" && fam.admin_key_hash.trim().toLowerCase() === hash) {
+                localStorage.setItem("at_nx_role", "family");
+                localStorage.setItem("at_nx_fam", fId);
+                setSessionRole("family");
+                setFamilyId(fId);
+                setFamilyData(fam);
+                setAccessInput("");
+                setAccessError("");
+                setActiveView("family");
+                return;
+              }
             }
           }
+        } catch {}
+        if (modeTab === "family") {
+          setAccessError("Family Admin Key not found. Switch to Manual Login for a single device key.");
+          return;
         }
-      } catch {}
+      }
 
-      // 3. Single Device Pairing Key or Emergency Web PIN
+      // 3. Single Device Pairing Key or Emergency Web PIN (isolated to ONLY that device)
       const dRes = await fetch(`${base}/antitheft_devices.json`, { cache: "no-store" });
       if (!dRes.ok) {
         setAccessError(`Firebase error (HTTP ${dRes.status}).`);
@@ -261,7 +311,7 @@ export default function DashboardPage() {
           return;
         }
       }
-      setAccessError("Invalid key or PIN. Check your app Log tab or Family Admin card.");
+      setAccessError("Invalid key or PIN. Check StealthApp → Log tab.");
     } catch (e: any) {
       setAccessError(`Connection error: ${e.message}`);
     }
@@ -286,14 +336,34 @@ export default function DashboardPage() {
       body: JSON.stringify(payload),
     });
     if (res.ok) {
-      setCreatedCreds({ code, adminKey });
+      setCreatedCreds({ code, adminKey, name });
       localStorage.setItem("at_nx_role", "family");
       localStorage.setItem("at_nx_fam", code);
       setFamilyId(code);
       setFamilyData(payload);
+      setShowCreateFam(false);
     } else {
       setAccessError(`Could not create family (HTTP ${res.status}).`);
     }
+  }
+
+  async function deleteCurrentFamily() {
+    if (!familyId || sessionRole !== "family") return;
+    const memberIds = Object.keys(familyData?.members || {});
+    // Detach every member cleanly before removing the family record
+    await Promise.all(
+      memberIds.map((id) =>
+        fetch(`${rtdbUrl}/antitheft_devices/${encodeURIComponent(id)}/status.json`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ app_mode: "personal", family_id: "", member_label: "" }),
+        }).catch(() => null)
+      )
+    );
+    await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(familyId)}.json`, {
+      method: "DELETE",
+    });
+    signOut();
   }
 
   function signOut() {
@@ -309,6 +379,11 @@ export default function DashboardPage() {
     setDevices({});
     setSessionPairingKey("");
     setCreatedCreds(null);
+    setConfirmDeleteFam(false);
+    setFamEmail("");
+    setFamPhone("");
+    setFamScript("");
+    setFamPin("");
   }
 
   // Direct GPS points (strictly separated from SMS Relay!)
@@ -396,6 +471,20 @@ export default function DashboardPage() {
       .sort((a, b) => b.requested_at - a.requested_at);
   }, [activeDev]);
 
+  // Family overview KPI stats
+  const familyStats = useMemo(() => {
+    const entries = Object.entries<any>(devices);
+    let liveCount = 0;
+    let warnCount = 0;
+    entries.forEach(([, d]) => {
+      const st = d?.status || {};
+      const seen = Number(st.last_seen || 0);
+      if (seen > 0 && Date.now() - seen < 5 * 60000) liveCount++;
+      if (st.notif_ok === false || st.sms_ok === false || st.loc_ok === false || st.gps_on === false) warnCount++;
+    });
+    return { total: entries.length, liveCount, warnCount };
+  }, [devices]);
+
   async function sendCommand(action: string, targetId?: string) {
     const id = targetId || activeDeviceId;
     if (!id) return;
@@ -406,6 +495,7 @@ export default function DashboardPage() {
       body: JSON.stringify({ action, status: "pending", requested_at: Date.now(), source: "nextjs_web" }),
     });
     setCmdStatus(res.ok ? `Sent "${action}" → waiting for phone.` : `Failed (HTTP ${res.status})`);
+    setFamFeedback(res.ok ? `Command "${action}" sent to ${devices[id]?.status?.member_label || id}.` : `Failed (HTTP ${res.status})`);
     if (res.ok) fetchAll();
   }
 
@@ -439,7 +529,13 @@ export default function DashboardPage() {
       if (cfgEmail.trim()) payload.owner_email = cfgEmail.trim();
       if (cfgPhone.trim()) payload.trusted_phone = cfgPhone.trim();
       if (cfgScript.trim()) payload.apps_script_url = cfgScript.trim();
-      if (cfgPin.trim()) payload.sms_pin = cfgPin.trim();
+      if (cfgPin.trim()) {
+        if (!/^\d{4,8}$/.test(cfgPin.trim())) {
+          setCfgFeedback("SMS PIN must be 4 to 8 digits.");
+          return;
+        }
+        payload.sms_pin = cfgPin.trim();
+      }
     }
     const res = await fetch(`${rtdbUrl}/antitheft_devices/${encodeURIComponent(activeDeviceId)}/config.json`, {
       method: "PATCH",
@@ -448,7 +544,10 @@ export default function DashboardPage() {
     });
     if (!extraPatch) {
       setCfgFeedback(res.ok ? "Saved & synced to phone!" : `Failed HTTP ${res.status}`);
-      if (res.ok) setCfgPin("");
+      if (res.ok && cfgPin.trim()) {
+        setCfgPin("");
+        setCfgShowPinEdit(false);
+      }
     }
     if (res.ok) fetchAll();
   }
@@ -456,17 +555,22 @@ export default function DashboardPage() {
   async function saveFamilyDefaults() {
     if (!familyId) return;
     const defaults: Record<string, any> = { updated_at: Date.now() };
-    if (cfgEmail.trim()) defaults.owner_email = cfgEmail.trim();
-    if (cfgPhone.trim()) defaults.trusted_phone = cfgPhone.trim();
-    if (cfgScript.trim()) defaults.apps_script_url = cfgScript.trim();
-    if (cfgPin.trim()) defaults.sms_pin = cfgPin.trim();
+    if (famEmail.trim()) defaults.owner_email = famEmail.trim();
+    if (famPhone.trim()) defaults.trusted_phone = famPhone.trim();
+    if (famScript.trim()) defaults.apps_script_url = famScript.trim();
+    if (famPin.trim()) {
+      if (!/^\d{4,8}$/.test(famPin.trim())) {
+        setFamFeedback("Shared SMS PIN must be 4 to 8 digits.");
+        return;
+      }
+      defaults.sms_pin = famPin.trim();
+    }
     await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(familyId)}/defaults.json`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(defaults),
     });
-    // Push shared defaults to every member phone automatically
-    const memberIds = Object.keys(familyData?.members || {});
+    const memberIds = Object.keys(devices);
     await Promise.all(
       memberIds.map((id) =>
         fetch(`${rtdbUrl}/antitheft_devices/${encodeURIComponent(id)}/config.json`, {
@@ -476,16 +580,27 @@ export default function DashboardPage() {
         })
       )
     );
-    setFamFeedback(`Synced defaults to ${memberIds.length} member phone(s)!`);
-    if (cfgPin.trim()) setCfgPin("");
+    setFamFeedback(`Synced alert defaults to ${memberIds.length} connected phone(s)!`);
+    if (famPin.trim()) {
+      setFamPin("");
+      setFamShowPinEdit(false);
+    }
     fetchAll();
   }
 
   async function removeFamilyMember(memberId: string) {
     if (!familyId) return;
-    await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(familyId)}/members/${encodeURIComponent(memberId)}.json`, {
-      method: "DELETE",
-    });
+    await Promise.all([
+      fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(familyId)}/members/${encodeURIComponent(memberId)}.json`, {
+        method: "DELETE",
+      }),
+      fetch(`${rtdbUrl}/antitheft_devices/${encodeURIComponent(memberId)}/status.json`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ app_mode: "personal", family_id: "", member_label: "" }),
+      }),
+    ]);
+    setFamFeedback("Device disconnected from family cleanly.");
     fetchAll();
   }
 
@@ -528,25 +643,46 @@ export default function DashboardPage() {
     }, 450);
   }
 
-  // ACCESS GATE
+  // =========================================================================
+  // DUAL-MODE ACCESS GATE (Family Login vs Manual Login)
+  // =========================================================================
   if (!sessionRole || createdCreds) {
     return (
       <div className="access-gate">
-        <div className="access-card" style={{ maxWidth: 430 }}>
+        <div className="access-card access-card-wide">
           <div className="access-logo"><Shield size={26} /></div>
-          <h2>{createdCreds ? "Family Created!" : "Anti-Theft Console"}</h2>
+          <h2>{createdCreds ? `${createdCreds.name} Created!` : "Stealth Anti-Theft Console"}</h2>
 
           {createdCreds ? (
-            <div style={{ textAlign: "left", display: "flex", flexDirection: "column", gap: 10 }}>
-              <p style={{ color: "#cbd5e1", fontSize: 13 }}>Save BOTH codes safely right now:</p>
-              <div className="metric-card" style={{ padding: 12 }}>
-                <div className="metric-label">Family Join Code (give to Sister / Children)</div>
-                <div className="mono" style={{ fontSize: 20, color: "#34d399", fontWeight: 700 }}>{createdCreds.code}</div>
+            <div style={{ textAlign: "left", display: "flex", flexDirection: "column", gap: 12 }}>
+              <p style={{ color: "#cbd5e1", fontSize: 13, margin: 0 }}>
+                Save BOTH codes safely right now. Only keep the Admin Key private!
+              </p>
+              <div className="cred-box emerald">
+                <div className="metric-label">1. FAMILY JOIN CODE (for children / sister phones)</div>
+                <div className="cred-row">
+                  <span className="mono cred-code emerald-text">{createdCreds.code}</span>
+                  <button
+                    className="btn-surface small"
+                    onClick={() => { navigator.clipboard?.writeText(createdCreds.code); setCredsCopied("Join Code copied!"); }}
+                  >
+                    <Copy size={13} /> Copy
+                  </button>
+                </div>
               </div>
-              <div className="metric-card" style={{ padding: 12 }}>
-                <div className="metric-label">Family Admin Key (ONLY for you to log in!)</div>
-                <div className="mono" style={{ fontSize: 20, color: "#f8fafc", fontWeight: 700 }}>{createdCreds.adminKey}</div>
+              <div className="cred-box">
+                <div className="metric-label">2. FAMILY ADMIN KEY (ONLY for your dashboard login)</div>
+                <div className="cred-row">
+                  <span className="mono cred-code">{createdCreds.adminKey}</span>
+                  <button
+                    className="btn-surface small"
+                    onClick={() => { navigator.clipboard?.writeText(createdCreds.adminKey); setCredsCopied("Admin Key copied!"); }}
+                  >
+                    <Copy size={13} /> Copy
+                  </button>
+                </div>
               </div>
+              {credsCopied && <div className="save-feedback" style={{ textAlign: "center" }}>{credsCopied}</div>}
               <button
                 className="btn-emerald access-btn"
                 onClick={() => {
@@ -558,38 +694,78 @@ export default function DashboardPage() {
                 Open Family Admin Dashboard
               </button>
             </div>
-          ) : !showCreateFam ? (
+          ) : showCreateFam ? (
             <>
-              <p>Enter your <strong>Secret Pairing Key</strong>, <strong>Family Admin Key</strong>, or <strong>Emergency Web PIN</strong>.</p>
-              <input
-                type="password"
-                className="text-input mono"
-                placeholder="e.g. K7P9-M2X4"
-                value={accessInput}
-                onChange={(e) => setAccessInput(e.target.value)}
-                onKeyDown={(e) => e.key === "Enter" && unlockWithKey()}
-              />
-              <button className="btn-emerald access-btn" onClick={() => unlockWithKey()}>
-                Unlock Dashboard
-              </button>
-              <button className="btn-surface access-btn" onClick={() => setShowCreateFam(true)}>
-                <Plus size={16} /> Create New Family (Admin)
-              </button>
-              <div className="access-error">{accessError}</div>
-            </>
-          ) : (
-            <>
-              <p>Create one Family Admin dashboard so your children/sister only enter a short Join Code.</p>
+              <p>Create one private Family Admin Console. Every member phone keeps its own isolated data node.</p>
               <input
                 type="text"
                 className="text-input"
                 placeholder="Family Name (e.g. Shah Family)"
                 value={newFamName}
                 onChange={(e) => setNewFamName(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && createFamily()}
               />
-              <button className="btn-emerald access-btn" onClick={createFamily}>Create Family &amp; Generate Codes</button>
-              <button className="btn-surface access-btn" onClick={() => setShowCreateFam(false)}>Back to Sign In</button>
+              <button className="btn-emerald access-btn" onClick={createFamily}>
+                <Plus size={16} /> Create Family &amp; Generate Codes
+              </button>
+              <button className="btn-surface access-btn" onClick={() => setShowCreateFam(false)}>
+                Back to Sign In
+              </button>
               <div className="access-error">{accessError}</div>
+            </>
+          ) : (
+            <>
+              <div className="gate-tabs">
+                <button
+                  className={`gate-tab ${gateTab === "family" ? "active" : ""}`}
+                  onClick={() => { setGateTab("family"); setAccessError(""); }}
+                >
+                  <Users size={15} /> Family Login
+                </button>
+                <button
+                  className={`gate-tab ${gateTab === "manual" ? "active" : ""}`}
+                  onClick={() => { setGateTab("manual"); setAccessError(""); }}
+                >
+                  <KeyRound size={15} /> Manual Login
+                </button>
+              </div>
+
+              {gateTab === "family" ? (
+                <>
+                  <p>Sign in with your <strong>Family Admin Key</strong> to monitor every connected family phone in one place.</p>
+                  <input
+                    type="password"
+                    className="text-input mono"
+                    placeholder="Admin Key (e.g. ABCD-EFGH)"
+                    value={accessInput}
+                    onChange={(e) => setAccessInput(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && unlockWithKey(undefined, "family")}
+                  />
+                  <button className="btn-emerald access-btn" onClick={() => unlockWithKey(undefined, "family")}>
+                    Open Family Console
+                  </button>
+                  <button className="btn-surface access-btn" onClick={() => { setShowCreateFam(true); setAccessError(""); }}>
+                    <Plus size={16} /> Create New Family (Admin)
+                  </button>
+                </>
+              ) : (
+                <>
+                  <p>Sign in with one phone&apos;s <strong>Secret Pairing Key</strong> or <strong>Emergency Web PIN</strong>. Strictly isolated to that device.</p>
+                  <input
+                    type="password"
+                    className="text-input mono"
+                    placeholder="Pairing Key or Web PIN (e.g. K7P9-M2X4)"
+                    value={accessInput}
+                    onChange={(e) => setAccessInput(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && unlockWithKey(undefined, "manual")}
+                  />
+                  <button className="btn-emerald access-btn" onClick={() => unlockWithKey(undefined, "manual")}>
+                    Unlock Single Device
+                  </button>
+                </>
+              )}
+              <div className="access-error">{accessError}</div>
+              <div className="access-hint">Zero-cost isolated RTDB architecture • Every device stays private</div>
             </>
           )}
         </div>
@@ -606,6 +782,8 @@ export default function DashboardPage() {
     if (activeDev.status.loc_ok === false) healthMissing.push("Loc OFF");
     if (activeDev.status.gps_on === false) healthMissing.push("GPS OFF");
   }
+  const hasDeviceSmsPin = Boolean(activeDev?.config?.sms_pin);
+  const hasFamilySmsPin = Boolean(familyData?.defaults?.sms_pin);
 
   const navItems: { key: ViewKey; label: string; icon: any; badge?: string }[] = [
     ...(sessionRole === "family" || sessionRole === "admin"
@@ -627,7 +805,7 @@ export default function DashboardPage() {
           <div className="brand-logo"><Shield size={20} /></div>
           <div className="brand-text">
             <h1>Anti-Theft <span>OS</span></h1>
-            <span className="brand-sub">{sessionRole === "family" ? familyData?.name || "Family Admin" : sessionRole === "admin" ? "Super Admin" : "Device Console"}</span>
+            <span className="brand-sub">{sessionRole === "family" ? familyData?.name || "Family Admin" : sessionRole === "admin" ? "Super Admin" : "Single Device"}</span>
           </div>
         </div>
 
@@ -674,88 +852,196 @@ export default function DashboardPage() {
 
           <div className="header-right">
             {(sessionRole === "family" || sessionRole === "admin") && (
-              <select
-                className="text-input mono"
-                style={{ width: "auto", minWidth: 160, padding: "7px 10px", fontSize: 12 }}
-                value={activeDeviceId}
-                onChange={(e) => setActiveDeviceId(e.target.value)}
-              >
-                {Object.keys(devices).length === 0 && <option value="">No phones yet</option>}
-                {Object.entries<any>(devices).map(([id, d]) => {
-                  const seen = Number(d?.status?.last_seen || 0);
-                  const live = seen > 0 && Date.now() - seen < 5 * 60000;
-                  return (
-                    <option key={id} value={id}>
-                      {d?.status?.member_label || d?.status?.model || id} — {live ? "LIVE" : formatTimeAgo(seen)}
-                    </option>
-                  );
-                })}
-              </select>
+              <div className="device-select-wrap">
+                <Smartphone size={14} />
+                <select value={activeDeviceId} onChange={(e) => setActiveDeviceId(e.target.value)}>
+                  {Object.keys(devices).length === 0 && <option value="">No phones yet</option>}
+                  {Object.entries<any>(devices).map(([id, d]) => {
+                    const seen = Number(d?.status?.last_seen || 0);
+                    const live = seen > 0 && Date.now() - seen < 5 * 60000;
+                    return (
+                      <option key={id} value={id}>
+                        {d?.status?.member_label || d?.status?.model || id} — {live ? "LIVE" : formatTimeAgo(seen)}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
             )}
             <button className="icon-btn" onClick={fetchAll} title="Refresh"><RefreshCw size={16} /></button>
           </div>
         </header>
 
         <div className="content-pane">
-          {/* FAMILY ADMIN CONSOLE */}
+          {/* =============================================================== */}
+          {/* FAMILY ADMIN CONSOLE (Modern Multi-Device View)                 */}
+          {/* =============================================================== */}
           {activeView === "family" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              {sessionRole === "family" && (
-                <div className="section-card config-card">
-                  <div className="section-head">
-                    <div>
-                      <h3>{familyData?.name || "Family Admin"} — Join Code</h3>
-                      <p>Give this code to sister/children inside StealthApp → Settings → Family Mode → Join Family.</p>
-                    </div>
-                    <button
-                      className="btn-emerald"
-                      onClick={() => { navigator.clipboard?.writeText(familyId); setFamFeedback("Join Code copied!"); }}
-                    >
-                      <Copy size={15} /> {familyId}
-                    </button>
+            <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
+              {/* KPI Strip */}
+              <div className="metrics-grid">
+                <div className="metric-card">
+                  <div className="metric-icon emerald"><Users size={19} /></div>
+                  <div className="metric-body">
+                    <span className="metric-label">CONNECTED PHONES</span>
+                    <span className="metric-value">{familyStats.total}</span>
+                    <span className="metric-sub">Isolated RTDB nodes</span>
                   </div>
+                </div>
+                <div className="metric-card">
+                  <div className="metric-icon blue"><Wifi size={19} /></div>
+                  <div className="metric-body">
+                    <span className="metric-label">ONLINE NOW</span>
+                    <span className="metric-value emerald-text">{familyStats.liveCount} Live</span>
+                    <span className="metric-sub">Active in last 5 min</span>
+                  </div>
+                </div>
+                <div className="metric-card">
+                  <div className="metric-icon amber"><AlertTriangle size={19} /></div>
+                  <div className="metric-body">
+                    <span className="metric-label">HEALTH ALERTS</span>
+                    <span className="metric-value">{familyStats.warnCount}</span>
+                    <span className="metric-sub">{familyStats.warnCount ? "Needs permission check" : "All devices healthy"}</span>
+                  </div>
+                </div>
+                {sessionRole === "family" && (
+                  <div className="metric-card">
+                    <div className="metric-icon purple"><KeyRound size={19} /></div>
+                    <div className="metric-body">
+                      <span className="metric-label">FAMILY JOIN CODE</span>
+                      <div className="metric-value-row">
+                        <span className="metric-value mono emerald-text">{familyId}</span>
+                        <button
+                          className="mini-copy-btn"
+                          title="Copy Join Code"
+                          onClick={() => { navigator.clipboard?.writeText(familyId); setFamFeedback(`Copied ${familyId}!`); }}
+                        >
+                          <Copy size={14} />
+                        </button>
+                      </div>
+                      <span className="metric-sub">{familyData?.name || "Family Admin"}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {famFeedback && (
+                <div className="fam-toast">
+                  <span>{famFeedback}</span>
+                  <button onClick={() => setFamFeedback("")}>×</button>
                 </div>
               )}
 
-              <div className="section-card config-card">
+              {/* Connected Family Devices Grid with Live Current Locations */}
+              <div className="section-card">
                 <div className="section-head">
                   <div>
-                    <h3>Family Phones ({Object.keys(devices).length})</h3>
-                    <p>Every phone stores data in its own isolated database node (zero mixing).</p>
+                    <h3>{sessionRole === "family" ? `${familyData?.name || "Family"} — Connected Devices` : "All Connected Devices"}</h3>
+                    <p>Every phone stores its location, history, alerts &amp; commands inside its own private database node.</p>
                   </div>
+                  {sessionRole === "family" && !confirmDeleteFam && (
+                    <button className="btn-surface small" style={{ color: "#fb7185" }} onClick={() => setConfirmDeleteFam(true)}>
+                      <Trash2 size={13} /> Delete Family
+                    </button>
+                  )}
                 </div>
+
+                {confirmDeleteFam && (
+                  <div className="confirm-bar">
+                    <span>Delete <strong>{familyData?.name || familyId}</strong> and disconnect all {familyStats.total} device(s)? Their individual device data stays untouched.</span>
+                    <div style={{ display: "flex", gap: 8 }}>
+                      <button className="btn-danger" onClick={deleteCurrentFamily}>Confirm Delete</button>
+                      <button className="btn-surface small" onClick={() => setConfirmDeleteFam(false)}>Cancel</button>
+                    </div>
+                  </div>
+                )}
+
                 {Object.keys(devices).length === 0 ? (
-                  <div className="empty-box">No family phones joined yet. Enter Join Code <strong>{familyId}</strong> inside StealthApp!</div>
+                  <div className="empty-box">
+                    No family phones joined yet. Open <strong>StealthApp</strong> on a member&apos;s phone → tap <strong>Join Family</strong> → enter code <strong className="mono" style={{ color: "#34d399" }}>{familyId}</strong>.
+                  </div>
                 ) : (
-                  <div className="alert-list">
+                  <div className="fam-member-grid">
                     {Object.entries<any>(devices).map(([id, d]) => {
                       const st = d?.status || {};
+                      const loc = normalizePoint(d?.location);
                       const seen = Number(st.last_seen || 0);
                       const live = seen > 0 && Date.now() - seen < 5 * 60000;
-                      const warns = [];
+                      const warns: string[] = [];
                       if (st.notif_ok === false) warns.push("Notif OFF");
                       if (st.sms_ok === false) warns.push("SMS OFF");
                       if (st.loc_ok === false) warns.push("Loc OFF");
                       if (st.gps_on === false) warns.push("GPS OFF");
+                      const selected = activeDeviceId === id;
                       return (
-                        <div key={id} className="alert-item" style={{ borderColor: activeDeviceId === id ? "#10b981" : undefined }}>
-                          <div className="alert-top">
-                            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                              <Smartphone size={16} />
-                              <strong>{st.member_label || st.model || id}</strong>
-                              <span className={live ? "live-tag" : "warn-tag"}>{live ? "LIVE" : formatTimeAgo(seen)}</span>
-                              {st.battery_pct >= 0 && <span className="mono" style={{ fontSize: 12, color: "#94a3b8" }}>{st.battery_pct}%</span>}
-                              {warns.length > 0 && <span className="warn-tag" style={{ background: "rgba(244,63,94,0.2)", color: "#fb7185" }}>{warns.join(", ")}</span>}
+                        <div key={id} className={`fam-member-card ${selected ? "selected" : ""}`}>
+                          <div className="fam-card-top">
+                            <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                              <div className={`fam-avatar ${live ? "live" : ""}`}><Smartphone size={18} /></div>
+                              <div style={{ minWidth: 0 }}>
+                                <div className="fam-name truncate">{st.member_label || st.model || id}</div>
+                                <div className="fam-meta mono truncate">{st.model || "Android"} • {id}</div>
+                              </div>
                             </div>
-                            <span className="mono" style={{ fontSize: 11, color: "#64748b" }}>{id}</span>
+                            <span className={live ? "live-tag" : "warn-tag"} style={{ marginRight: 0 }}>
+                              {live ? "LIVE" : formatTimeAgo(seen)}
+                            </span>
                           </div>
-                          <div className="alert-actions" style={{ marginTop: 10, flexWrap: "wrap" }}>
-                            <button className="table-btn" onClick={() => { setActiveDeviceId(id); setActiveView("tracker"); }}>Open Map</button>
-                            <button className="table-btn" onClick={() => sendCommand("LOCK", id)}>Lock</button>
-                            <button className="table-btn" onClick={() => sendCommand("SIREN", id)}>Siren</button>
-                            <button className="table-btn" onClick={() => sendCommand("LOCATE", id)}>Locate</button>
+
+                          {/* Current Live Location Preview right inside Family Card */}
+                          <div className="fam-loc-box">
+                            <MapPin size={15} style={{ color: loc ? "#34d399" : "#64748b", flexShrink: 0 }} />
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              {loc ? (
+                                <>
+                                  <div className="mono" style={{ fontSize: 12, color: "#e9edef", fontWeight: 600 }}>
+                                    {loc.lat.toFixed(5)}, {loc.lng.toFixed(5)}
+                                  </div>
+                                  <div style={{ fontSize: 11, color: "#8696a0" }}>
+                                    ±{Math.round(loc.accuracy)}m • {formatTimeAgo(loc.timestamp)} • {loc.provider}
+                                  </div>
+                                </>
+                              ) : (
+                                <div style={{ fontSize: 12, color: "#8696a0" }}>Waiting for first GPS fix…</div>
+                              )}
+                            </div>
+                            {loc && (
+                              <a
+                                className="table-btn gmaps"
+                                style={{ marginLeft: 0 }}
+                                href={`https://www.google.com/maps?q=${loc.lat},${loc.lng}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                              >
+                                <Navigation size={11} /> Maps
+                              </a>
+                            )}
+                          </div>
+
+                          {/* Status chips */}
+                          <div className="fam-chips">
+                            <span className="fam-chip"><Battery size={11} /> {st.battery_pct >= 0 ? `${st.battery_pct}%` : "--"}</span>
+                            <span className="fam-chip"><Wifi size={11} /> {st.network || "Unknown"}</span>
+                            <span className={`fam-chip ${st.armed ? "ok" : ""}`}>{st.armed ? "Armed" : "Standby"}</span>
+                            {warns.map((w) => (
+                              <span key={w} className="fam-chip err">⚠ {w}</span>
+                            ))}
+                          </div>
+
+                          <div className="fam-card-actions">
+                            <button className="btn-emerald small-btn" onClick={() => { setActiveDeviceId(id); setActiveView("tracker"); }}>
+                              <MapPin size={12} /> Map
+                            </button>
+                            <button className="table-btn" style={{ marginLeft: 0 }} onClick={() => setActiveDeviceId(id)}>
+                              {selected ? "Selected" : "Manage"}
+                            </button>
+                            <button className="table-btn" style={{ marginLeft: 0 }} onClick={() => sendCommand("LOCATE", id)}>Locate</button>
+                            <button className="table-btn" style={{ marginLeft: 0 }} onClick={() => sendCommand("LOCK", id)}>Lock</button>
+                            <button className="table-btn" style={{ marginLeft: 0 }} onClick={() => sendCommand("SIREN", id)}>Siren</button>
                             {sessionRole === "family" && (
-                              <button className="table-btn" style={{ color: "#fb7185" }} onClick={() => removeFamilyMember(id)}>Remove</button>
+                              <button className="table-btn" style={{ marginLeft: "auto", color: "#fb7185" }} onClick={() => removeFamilyMember(id)}>
+                                Remove
+                              </button>
                             )}
                           </div>
                         </div>
@@ -765,81 +1051,143 @@ export default function DashboardPage() {
                 )}
               </div>
 
-              {activeDev && (
-                <div className="section-card config-card">
-                  <div className="section-head">
-                    <div>
-                      <h3>Remote Guard Controls — {activeDev?.status?.member_label || activeDeviceId}</h3>
-                      <p>Admin controls every guard switch remotely (synced to phone config).</p>
+              {/* Per-Device Remote Guard Switches + Shared Alert Defaults side by side */}
+              <div className="fam-bottom-grid">
+                {activeDev && (
+                  <div className="section-card">
+                    <div className="section-head">
+                      <div>
+                        <h3>Guards — {activeDev?.status?.member_label || activeDeviceId}</h3>
+                        <p>Controls ONLY this selected phone ({activeDeviceId}).</p>
+                      </div>
+                    </div>
+                    <div className="guard-grid">
+                      {GUARD_FIELDS.map((g) => {
+                        const val = g.key === "armed"
+                          ? Boolean(activeDev?.config?.armed ?? activeDev?.status?.armed)
+                          : Boolean(activeDev?.config?.[g.key] ?? true);
+                        return (
+                          <button
+                            key={g.key}
+                            className={`guard-pill ${val ? "on" : ""}`}
+                            onClick={() => saveDeviceConfig({ [g.key]: !val })}
+                          >
+                            <div style={{ textAlign: "left" }}>
+                              <strong>{g.label}</strong>
+                              <span>{g.desc}</span>
+                            </div>
+                            <span className="guard-state">{val ? "ON" : "OFF"}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: 10 }}>
-                    {GUARD_FIELDS.map((g) => {
-                      const val = g.key === "armed"
-                        ? Boolean(activeDev?.config?.armed ?? activeDev?.status?.armed)
-                        : Boolean(activeDev?.config?.[g.key] ?? true);
-                      return (
-                        <button
-                          key={g.key}
-                          className={val ? "btn-emerald" : "btn-surface"}
-                          style={{ justifyContent: "space-between", width: "100%" }}
-                          onClick={() => saveDeviceConfig({ [g.key]: !val })}
-                        >
-                          <span>{g.label}</span>
-                          <strong>{val ? "ON" : "OFF"}</strong>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+                )}
 
-              {sessionRole === "family" && (
-                <div className="section-card config-card">
-                  <div className="section-head">
-                    <div>
-                      <h3>Shared Family Alert Defaults</h3>
-                      <p>Set once here — automatically pushed to every family member phone!</p>
+                {sessionRole === "family" && (
+                  <div className="section-card">
+                    <div className="section-head">
+                      <div>
+                        <h3>Shared Family Alert Defaults</h3>
+                        <p>Push Admin contact info &amp; SMS PIN to every connected member phone.</p>
+                      </div>
+                      <button className="adv-toggle-btn" onClick={() => setShowFamAdvRelay((v) => !v)}>
+                        Advanced {showFamAdvRelay ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                      </button>
+                    </div>
+                    <div className="form-stack">
+                      <div>
+                        <label className="field-label">Owner Alert Email</label>
+                        <input className="text-input" placeholder="you@gmail.com" value={famEmail} onChange={(e) => setFamEmail(e.target.value)} />
+                      </div>
+                      <div>
+                        <label className="field-label">Emergency Phone Number</label>
+                        <input className="text-input mono" placeholder="03001234567" value={famPhone} onChange={(e) => setFamPhone(e.target.value)} />
+                      </div>
+                      <div>
+                        <label className="field-label">Shared SMS Command PIN</label>
+                        <div className="pin-status-row">
+                          <span className={`badge-pill ${hasFamilySmsPin ? "emerald" : "rose"}`}>
+                            {hasFamilySmsPin ? "PIN Set" : "Not Set"}
+                          </span>
+                          <button className="btn-surface small" onClick={() => setFamShowPinEdit((v) => !v)}>
+                            {famShowPinEdit ? "Cancel" : hasFamilySmsPin ? "Reset PIN" : "Set PIN"}
+                          </button>
+                        </div>
+                        {famShowPinEdit && (
+                          <input
+                            className="text-input mono"
+                            style={{ marginTop: 8 }}
+                            type="password"
+                            placeholder="New 4–8 digit PIN"
+                            value={famPin}
+                            onChange={(e) => setFamPin(e.target.value)}
+                          />
+                        )}
+                      </div>
+
+                      {showFamAdvRelay && (
+                        <div className="adv-drawer">
+                          <label className="field-label">Advanced Mail Relay (Google Apps Script URL)</label>
+                          <input
+                            className="text-input mono"
+                            placeholder="Keep blank to preserve existing relay URL"
+                            value={famScript}
+                            onChange={(e) => setFamScript(e.target.value)}
+                          />
+                          <span className="field-hint">Stored permanently once saved — leave blank unless updating your Apps Script deployment.</span>
+                        </div>
+                      )}
+
+                      <div className="form-actions">
+                        <button className="btn-emerald" onClick={saveFamilyDefaults}>
+                          <CheckCircle2 size={15} /> Push to Family ({familyStats.total})
+                        </button>
+                      </div>
                     </div>
                   </div>
-                  <div className="form-stack">
-                    <input className="text-input" placeholder="Admin Email (all alerts go here)" value={cfgEmail} onChange={(e) => setCfgEmail(e.target.value)} />
-                    <input className="text-input mono" placeholder="Admin Phone Number" value={cfgPhone} onChange={(e) => setCfgPhone(e.target.value)} />
-                    <input className="text-input mono" placeholder="Google Apps Script URL (optional)" value={cfgScript} onChange={(e) => setCfgScript(e.target.value)} />
-                    <input className="text-input mono" type="password" placeholder="Shared SMS Command PIN (4-8 digits)" value={cfgPin} onChange={(e) => setCfgPin(e.target.value)} />
-                    <div className="form-actions">
-                      <button className="btn-emerald" onClick={saveFamilyDefaults}>Push to All Family Phones</button>
-                      <span className="save-feedback">{famFeedback}</span>
-                    </div>
-                  </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
 
-          {/* LIVE GPS MAP (DIRECT ONLY) */}
+          {/* =============================================================== */}
+          {/* LIVE GPS MAP (DIRECT ONLY)                                      */}
+          {/* =============================================================== */}
           {activeView === "tracker" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
               <div className="metrics-grid">
                 <div className="metric-card">
-                  <div className="metric-label">Live Coordinates</div>
-                  <div className="metric-value mono">{latestDirect ? `${latestDirect.lat.toFixed(5)}, ${latestDirect.lng.toFixed(5)}` : "Waiting"}</div>
-                  <div className="metric-sub">{latestDirect ? `±${Math.round(latestDirect.accuracy)} m • ${latestDirect.provider}` : "--"}</div>
+                  <div className="metric-icon emerald"><MapPin size={19} /></div>
+                  <div className="metric-body">
+                    <span className="metric-label">LIVE COORDINATES</span>
+                    <span className="metric-value mono">{latestDirect ? `${latestDirect.lat.toFixed(5)}, ${latestDirect.lng.toFixed(5)}` : "Waiting"}</span>
+                    <span className="metric-sub">{latestDirect ? `±${Math.round(latestDirect.accuracy)} m • ${latestDirect.provider}` : "--"}</span>
+                  </div>
                 </div>
                 <div className="metric-card">
-                  <div className="metric-label">Last Update</div>
-                  <div className="metric-value">{latestDirect ? formatTimeAgo(latestDirect.timestamp) : "No signal"}</div>
-                  <div className="metric-sub">{latestDirect ? formatDateTime(latestDirect.timestamp) : "--"}</div>
+                  <div className="metric-icon blue"><RefreshCw size={19} /></div>
+                  <div className="metric-body">
+                    <span className="metric-label">LAST UPDATE</span>
+                    <span className="metric-value">{latestDirect ? formatTimeAgo(latestDirect.timestamp) : "No signal"}</span>
+                    <span className="metric-sub">{latestDirect ? formatDateTime(latestDirect.timestamp) : "--"}</span>
+                  </div>
                 </div>
                 <div className="metric-card">
-                  <div className="metric-label">Battery &amp; Network</div>
-                  <div className="metric-value">{activeDev?.status?.battery_pct >= 0 ? `${activeDev.status.battery_pct}%` : "--"}</div>
-                  <div className="metric-sub">{activeDev?.status?.network || "--"}</div>
+                  <div className="metric-icon amber"><Battery size={19} /></div>
+                  <div className="metric-body">
+                    <span className="metric-label">BATTERY &amp; NETWORK</span>
+                    <span className="metric-value">{activeDev?.status?.battery_pct >= 0 ? `${activeDev.status.battery_pct}%` : "--"}</span>
+                    <span className="metric-sub">{activeDev?.status?.network || "--"}</span>
+                  </div>
                 </div>
                 <div className="metric-card">
-                  <div className="metric-label">Route Stats</div>
-                  <div className="metric-value">{directPointsAsc.length} pts • {directDistKm} km</div>
-                  <div className="metric-sub">{alertsList.length} security alert(s)</div>
+                  <div className="metric-icon purple"><Navigation size={19} /></div>
+                  <div className="metric-body">
+                    <span className="metric-label">ROUTE STATS</span>
+                    <span className="metric-value">{directPointsAsc.length} pts • {directDistKm} km</span>
+                    <span className="metric-sub">{alertsList.length} security alert(s)</span>
+                  </div>
                 </div>
               </div>
 
@@ -926,11 +1274,13 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* DEDICATED EMERGENCY SMS LIVE TRACKER + SEPARATE RELAY MAP */}
+          {/* =============================================================== */}
+          {/* DEDICATED EMERGENCY SMS LIVE TRACKER + SEPARATE RELAY MAP       */}
+          {/* =============================================================== */}
           {activeView === "smstracker" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
               <div className={`relay-top-grid ${relayExpand ? "expanded" : ""}`}>
-                <div className="section-card config-card">
+                <div className="section-card">
                   <div className="section-head">
                     <div>
                       <h3>Emergency SMS Live Tracker</h3>
@@ -939,17 +1289,23 @@ export default function DashboardPage() {
                     <span className={`badge-pill ${rOn ? "rose" : "emerald"}`}>{rOn ? `ACTIVE • ${rNode.interval_sec || 60}s` : "IDLE"}</span>
                   </div>
                   <div className="form-stack">
-                    <label className="field-label">Target Phone (Friend / Stranger)</label>
-                    <input className="text-input mono" placeholder="03001234567" value={targetPhone} onChange={(e) => setTargetPhone(e.target.value)} />
-                    <label className="field-label">Trusted Relay Phone (StealthApp Installed)</label>
-                    <input className="text-input mono" placeholder="03111234567 (optional)" value={relayPhone} onChange={(e) => setRelayPhone(e.target.value)} />
-                    <label className="field-label">SMS Interval</label>
-                    <select className="text-input mono" value={smsInterval} onChange={(e) => setSmsInterval(Number(e.target.value))}>
-                      <option value={30}>Every 30 seconds</option>
-                      <option value={60}>Every 60 seconds (Recommended)</option>
-                      <option value={120}>Every 2 minutes</option>
-                      <option value={300}>Every 5 minutes</option>
-                    </select>
+                    <div>
+                      <label className="field-label">Target Phone (Friend / Stranger)</label>
+                      <input className="text-input mono" placeholder="03001234567" value={targetPhone} onChange={(e) => setTargetPhone(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="field-label">Trusted Relay Phone (StealthApp Installed)</label>
+                      <input className="text-input mono" placeholder="03111234567 (optional)" value={relayPhone} onChange={(e) => setRelayPhone(e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="field-label">SMS Interval</label>
+                      <select className="text-input mono" value={smsInterval} onChange={(e) => setSmsInterval(Number(e.target.value))}>
+                        <option value={30}>Every 30 seconds</option>
+                        <option value={60}>Every 60 seconds (Recommended)</option>
+                        <option value={120}>Every 2 minutes</option>
+                        <option value={300}>Every 5 minutes</option>
+                      </select>
+                    </div>
                     <div className="form-actions">
                       <button className={rOn ? "btn-danger" : "btn-emerald"} onClick={() => toggleSmsRedirect(!rOn)}>
                         <Radio size={15} /> {rOn ? "Stop SMS Tracking" : "Start SMS Tracking"}
@@ -1019,7 +1375,7 @@ export default function DashboardPage() {
                 </div>
               </div>
 
-              <div className="section-card config-card">
+              <div className="section-card">
                 <div className="section-head">
                   <div>
                     <h3>SMS Relay History &amp; Offline GPS Activity</h3>
@@ -1030,22 +1386,24 @@ export default function DashboardPage() {
                 {relayPointsAsc.length === 0 ? (
                   <div className="empty-box">No SMS relay locations received yet.</div>
                 ) : (
-                  <div className="alert-list">
+                  <div className="alerts-grid">
                     {[...relayPointsAsc].reverse().map((rp) => (
-                      <div key={rp.timestamp} className="alert-item">
-                        <div className="alert-top">
-                          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                            <span className={rp.relayVerified ? "live-tag" : "warn-tag"}>{rp.relayVerified ? "VERIFIED KEY" : "VIA SMS RELAY"}</span>
-                            <strong>{formatDateTime(rp.timestamp)}</strong>
-                          </div>
-                          <span className="mono" style={{ fontSize: 11, color: "#94a3b8" }}>{rp.battery >= 0 ? `${rp.battery}%` : "--"} • {rp.network}</span>
+                      <div key={rp.timestamp} className="alert-card" style={{ borderLeftColor: "#38bdf8" }}>
+                        <div className="alert-card-top">
+                          <span className={rp.relayVerified ? "live-tag" : "warn-tag"} style={{ marginRight: 0 }}>
+                            {rp.relayVerified ? "VERIFIED KEY" : "VIA SMS RELAY"}
+                          </span>
+                          <span className="alert-bat">{rp.battery >= 0 ? `${rp.battery}%` : "--"} • {rp.network}</span>
                         </div>
-                        <div style={{ fontSize: 12, color: "#cbd5e1", marginTop: 6 }}>
-                          From: <strong className="mono">{rp.relayedFrom || "unknown"}</strong> • <span className="mono" style={{ color: "#6ee7b7" }}>{rp.lat.toFixed(6)}, {rp.lng.toFixed(6)}</span>
-                        </div>
-                        <div className="alert-actions" style={{ marginTop: 8 }}>
-                          <button className="table-btn" onClick={() => { setRelayFollow(false); setRelayFocusPt({ lat: rp.lat, lng: rp.lng, label: `Via SMS Relay • ${rp.relayedFrom || "unknown"}` }); }}>Show on Relay Map</button>
-                          <a className="table-btn gmaps" href={`https://www.google.com/maps?q=${rp.lat},${rp.lng}`} target="_blank" rel="noopener noreferrer">Google Maps</a>
+                        <div className="alert-details mono" style={{ color: "#6ee7b7" }}>{rp.lat.toFixed(6)}, {rp.lng.toFixed(6)}</div>
+                        <div className="alert-meta">{formatDateTime(rp.timestamp)} • From {rp.relayedFrom || "unknown"}</div>
+                        <div className="alert-actions">
+                          <button className="table-btn" style={{ marginLeft: 0 }} onClick={() => { setRelayFollow(false); setRelayFocusPt({ lat: rp.lat, lng: rp.lng, label: `Via SMS Relay • ${rp.relayedFrom || "unknown"}` }); }}>
+                            Show on Relay Map
+                          </button>
+                          <a className="table-btn gmaps" style={{ marginLeft: 0 }} href={`https://www.google.com/maps?q=${rp.lat},${rp.lng}`} target="_blank" rel="noopener noreferrer">
+                            Google Maps
+                          </a>
                         </div>
                       </div>
                     ))}
@@ -1055,29 +1413,39 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* REMOTE COMMANDS */}
+          {/* =============================================================== */}
+          {/* REMOTE COMMANDS                                                 */}
+          {/* =============================================================== */}
           {activeView === "controls" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-              <div className="section-card config-card">
-                <div className="section-head"><div><h3>Remote Command Center</h3><p>{cmdStatus || "Dispatched instantly via Firebase RTDB."}</p></div></div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: 10 }}>
-                  <button className="btn-emerald" onClick={() => sendCommand("LOCATE")}><MapPin size={15} /> Locate Now</button>
-                  <button className="btn-danger" onClick={() => sendCommand("LOCK")}><Lock size={15} /> Lock Screen</button>
-                  <button className="btn-danger" onClick={() => sendCommand("SIREN")}><Siren size={15} /> Sound Siren</button>
-                  <button className="btn-surface" onClick={() => sendCommand("STOP")}><VolumeX size={15} /> Stop Siren</button>
-                  <button className="btn-surface" onClick={() => sendCommand("CAPTURE")}><Camera size={15} /> Capture Intruder</button>
-                  <button className="btn-surface" onClick={() => sendCommand("SHUTDOWN")}><PowerOff size={15} /> Fake Shutdown</button>
-                  <button className="btn-surface" onClick={() => sendCommand("HIDE")}><EyeOff size={15} /> Hide Icon</button>
-                  <button className="btn-surface" onClick={() => sendCommand("SHOW")}><Eye size={15} /> Show Icon</button>
+            <div className="controls-layout">
+              <div className="section-card">
+                <div className="section-head">
+                  <div>
+                    <h3>Remote Command Center</h3>
+                    <p>{cmdStatus || "Dispatched instantly via isolated Firebase RTDB node."}</p>
+                  </div>
+                </div>
+                <div className="cmd-grid">
+                  <button className="cmd-tile info" onClick={() => sendCommand("LOCATE")}><MapPin /><div><strong>Locate Now</strong><span>Fresh GPS fix</span></div></button>
+                  <button className="cmd-tile danger" onClick={() => sendCommand("LOCK")}><Lock /><div><strong>Lock Screen</strong><span>Immediate lock</span></div></button>
+                  <button className="cmd-tile danger" onClick={() => sendCommand("SIREN")}><Siren /><div><strong>Sound Siren</strong><span>Max volume alarm</span></div></button>
+                  <button className="cmd-tile warn" onClick={() => sendCommand("STOP")}><VolumeX /><div><strong>Stop Siren</strong><span>Silence alarm</span></div></button>
+                  <button className="cmd-tile purple" onClick={() => sendCommand("CAPTURE")}><Camera /><div><strong>Capture Intruder</strong><span>Silent front shot</span></div></button>
+                  <button className="cmd-tile dark" onClick={() => sendCommand("SHUTDOWN")}><PowerOff /><div><strong>Fake Shutdown</strong><span>Trap power menu</span></div></button>
+                  <button className="cmd-tile" onClick={() => sendCommand("HIDE")}><EyeOff /><div><strong>Hide Icon</strong><span>Stealth launcher</span></div></button>
+                  <button className="cmd-tile" onClick={() => sendCommand("SHOW")}><Eye /><div><strong>Show Icon</strong><span>Restore launcher</span></div></button>
                 </div>
               </div>
-              <div className="section-card config-card">
-                <h3>Command Queue</h3>
+              <div className="section-card">
+                <div className="section-head"><div><h3>Command Queue</h3><p>Live execution log</p></div></div>
                 {commandsList.length === 0 ? <div className="empty-box">No commands sent yet.</div> : (
-                  <div className="queue-list">
+                  <div className="command-queue-list">
                     {commandsList.slice(0, 20).map((c) => (
                       <div key={c.id} className="queue-item">
-                        <div><strong>{c.action}</strong><div className="queue-time">{formatDateTime(c.requested_at)}</div></div>
+                        <div>
+                          <div className="queue-action">{c.action}</div>
+                          <div className="queue-time">{formatDateTime(c.requested_at)}</div>
+                        </div>
                         <span className={`queue-status ${c.status === "executed" ? "done" : ""}`}>{c.status}</span>
                       </div>
                     ))}
@@ -1087,38 +1455,27 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* ALERTS */}
+          {/* =============================================================== */}
+          {/* ALERTS                                                          */}
+          {/* =============================================================== */}
           {activeView === "alerts" && (
-            <div className="section-card config-card">
-              <h3>Intruder &amp; Security Alerts</h3>
+            <div className="section-card">
+              <div className="section-head"><div><h3>Intruder &amp; Security Alerts</h3><p>{activeDeviceId || "No device"}</p></div></div>
               {alertsList.length === 0 ? <div className="empty-box">No security alerts recorded.</div> : (
-                <div className="alert-list">
+                <div className="alerts-grid">
                   {alertsList.map((a) => (
-                    <div key={a.id} className="alert-item">
-                      <div className="alert-top"><strong>{a.type || "Alert"}</strong><span className="mono" style={{ fontSize: 11, color: "#94a3b8" }}>{formatDateTime(a.timestamp)}</span></div>
-                      <div style={{ fontSize: 13, color: "#cbd5e1", marginTop: 4 }}>{a.details || ""}</div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* LAST-GASP VAULT */}
-          {activeView === "lastgasp" && (
-            <div className="section-card config-card">
-              <h3>Last-Gasp Emergency Vault</h3>
-              {lastGaspList.length === 0 ? <div className="empty-box">No Last-Gasp snapshots yet.</div> : (
-                <div className="alert-list">
-                  {lastGaspList.map((g) => (
-                    <div key={g.id} className="alert-item">
-                      <div className="alert-top"><strong>{g.trigger || "Emergency"}</strong><span className="mono" style={{ fontSize: 11, color: "#94a3b8" }}>{formatDateTime(g.timestamp)}</span></div>
-                      <div style={{ fontSize: 12, color: "#cbd5e1", marginTop: 6 }}>
-                        Battery: {g.battery_pct ?? "--"}% • {g.model || ""} • Carrier: {g.network_operator || "--"} • Wi-Fi: {Array.isArray(g.nearby_wifi) ? g.nearby_wifi.join(", ") : "None"}
+                    <div key={a.id} className="alert-card">
+                      <div className="alert-card-top">
+                        <span className="alert-type">{a.type || "Alert"}</span>
+                        <span className="alert-bat">{a.battery_pct >= 0 ? `${a.battery_pct}%` : "--"}</span>
                       </div>
-                      {Number.isFinite(Number(g.lat)) && Number.isFinite(Number(g.lng)) && (
-                        <div className="alert-actions" style={{ marginTop: 8 }}>
-                          <a className="table-btn gmaps" href={`https://www.google.com/maps?q=${g.lat},${g.lng}`} target="_blank" rel="noopener noreferrer">Google Maps</a>
+                      <div className="alert-details">{a.details || ""}</div>
+                      <div className="alert-meta">{formatDateTime(a.timestamp)}</div>
+                      {Number.isFinite(Number(a.lat)) && Number.isFinite(Number(a.lng)) && (
+                        <div className="alert-actions">
+                          <a className="table-btn gmaps" style={{ marginLeft: 0 }} href={`https://www.google.com/maps?q=${a.lat},${a.lng}`} target="_blank" rel="noopener noreferrer">
+                            Google Maps
+                          </a>
                         </div>
                       )}
                     </div>
@@ -1128,21 +1485,102 @@ export default function DashboardPage() {
             </div>
           )}
 
-          {/* CONFIG & ALERTS */}
+          {/* =============================================================== */}
+          {/* LAST-GASP VAULT                                                 */}
+          {/* =============================================================== */}
+          {activeView === "lastgasp" && (
+            <div className="section-card">
+              <div className="section-head"><div><h3>Last-Gasp Emergency Vault</h3><p>Final forensic snapshots before battery death or shutoff</p></div></div>
+              {lastGaspList.length === 0 ? <div className="empty-box">No Last-Gasp snapshots yet.</div> : (
+                <div className="alerts-grid">
+                  {lastGaspList.map((g) => (
+                    <div key={g.id} className="alert-card" style={{ borderLeftColor: "#f59e0b" }}>
+                      <div className="alert-card-top">
+                        <span className="alert-type" style={{ color: "#fbbf24" }}>{g.trigger || "Emergency"}</span>
+                        <span className="alert-bat">{g.battery_pct ?? "--"}%</span>
+                      </div>
+                      <div className="alert-details">
+                        {g.model || ""} • Carrier: {g.network_operator || "--"}
+                      </div>
+                      <div className="alert-meta">
+                        {formatDateTime(g.timestamp)} • Wi-Fi: {Array.isArray(g.nearby_wifi) ? g.nearby_wifi.join(", ") : "None"}
+                      </div>
+                      {Number.isFinite(Number(g.lat)) && Number.isFinite(Number(g.lng)) && (
+                        <div className="alert-actions">
+                          <a className="table-btn gmaps" style={{ marginLeft: 0 }} href={`https://www.google.com/maps?q=${g.lat},${g.lng}`} target="_blank" rel="noopener noreferrer">
+                            Google Maps
+                          </a>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* =============================================================== */}
+          {/* CONFIG & ALERTS (Clean, Uncluttered + Collapsed Mail Relay)     */}
+          {/* =============================================================== */}
           {activeView === "config" && (
             <div className="section-card config-card">
-              <div className="section-head"><div><h3>Config &amp; Alerts ({activeDeviceId || "No device"})</h3><p>Synced to antitheft_devices/{activeDeviceId}/config.json</p></div></div>
+              <div className="section-head">
+                <div>
+                  <h3>Config &amp; Alerts — {activeDev?.status?.member_label || activeDeviceId || "No device"}</h3>
+                  <p>Synced privately to <code>antitheft_devices/{activeDeviceId}/config</code></p>
+                </div>
+                <button className="adv-toggle-btn" onClick={() => setShowAdvRelay((v) => !v)}>
+                  Advanced Mail Relay {showAdvRelay ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                </button>
+              </div>
               <div className="form-stack">
-                <label className="field-label">Owner Email</label>
-                <input className="text-input" placeholder="you@gmail.com" value={cfgEmail} onChange={(e) => setCfgEmail(e.target.value)} />
-                <label className="field-label">Trusted Emergency Phone</label>
-                <input className="text-input mono" placeholder="03001234567" value={cfgPhone} onChange={(e) => setCfgPhone(e.target.value)} />
-                <label className="field-label">Google Apps Script URL</label>
-                <input className="text-input mono" placeholder="https://script.google.com/..." value={cfgScript} onChange={(e) => setCfgScript(e.target.value)} />
-                <label className="field-label">SMS Command PIN (4-8 digits)</label>
-                <input className="text-input mono" type="password" placeholder="Leave blank to keep current" value={cfgPin} onChange={(e) => setCfgPin(e.target.value)} />
+                <div>
+                  <label className="field-label">Owner Alert Email</label>
+                  <input className="text-input" placeholder="you@gmail.com" value={cfgEmail} onChange={(e) => setCfgEmail(e.target.value)} />
+                </div>
+                <div>
+                  <label className="field-label">Emergency Phone Number</label>
+                  <input className="text-input mono" placeholder="03001234567" value={cfgPhone} onChange={(e) => setCfgPhone(e.target.value)} />
+                </div>
+                <div>
+                  <label className="field-label">SMS Command PIN</label>
+                  <div className="pin-status-row">
+                    <span className={`badge-pill ${hasDeviceSmsPin ? "emerald" : "rose"}`}>
+                      {hasDeviceSmsPin ? "PIN Configured" : "Not Set"}
+                    </span>
+                    <button className="btn-surface small" onClick={() => setCfgShowPinEdit((v) => !v)}>
+                      {cfgShowPinEdit ? "Cancel" : hasDeviceSmsPin ? "Reset PIN" : "Set PIN"}
+                    </button>
+                  </div>
+                  {cfgShowPinEdit && (
+                    <input
+                      className="text-input mono"
+                      style={{ marginTop: 8 }}
+                      type="password"
+                      placeholder="Enter new 4–8 digit PIN"
+                      value={cfgPin}
+                      onChange={(e) => setCfgPin(e.target.value)}
+                    />
+                  )}
+                </div>
+
+                {showAdvRelay && (
+                  <div className="adv-drawer">
+                    <label className="field-label">Google Apps Script URL (Stored Relay)</label>
+                    <input
+                      className="text-input mono"
+                      placeholder="https://script.google.com/macros/s/..."
+                      value={cfgScript}
+                      onChange={(e) => setCfgScript(e.target.value)}
+                    />
+                    <span className="field-hint">Tucked away here so the main form stays clean. Leave blank to keep your existing relay URL untouched.</span>
+                  </div>
+                )}
+
                 <div className="form-actions">
-                  <button className="btn-emerald" onClick={() => saveDeviceConfig()}><CheckCircle2 size={15} /> Save &amp; Sync to Phone</button>
+                  <button className="btn-emerald" onClick={() => saveDeviceConfig()}>
+                    <CheckCircle2 size={15} /> Save &amp; Sync to Phone
+                  </button>
                   <span className="save-feedback">{cfgFeedback}</span>
                 </div>
               </div>

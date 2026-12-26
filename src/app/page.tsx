@@ -716,16 +716,48 @@ export default function DashboardPage() {
     if (res.ok) fetchAll();
   }
 
+  async function emergencyStopAllSms(targetId?: string) {
+    const id = targetId || activeDeviceId;
+    if (!id) return;
+    const now = Date.now();
+    await Promise.all([
+      fetch(`${rtdbUrl}/antitheft_devices/${encodeURIComponent(id)}/emergency_redirect.json`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          enabled: false,
+          target_phone: "",
+          relay_phone: "",
+          target_email: "",
+          interval_sec: 60,
+          updated_at: now,
+        }),
+      }),
+      fetch(`${rtdbUrl}/antitheft_devices/${encodeURIComponent(id)}/commands/stop_sms_${now}.json`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "STOP_SMS", status: "pending", requested_at: now, source: "emergency_kill_btn" }),
+      }),
+    ]);
+    setSmsStatus("EMERGENCY STOP SENT — all SMS tracking terminated!");
+    setFamFeedback(`EMERGENCY STOP SMS sent to ${devices[id]?.status?.member_label || id}.`);
+    fetchAll();
+  }
+
   async function toggleSmsRedirect(enabled: boolean) {
     if (!activeDeviceId) return;
-    if (enabled && !targetPhone.trim() && !relayPhone.trim()) {
+    if (!enabled) {
+      await emergencyStopAllSms(activeDeviceId);
+      return;
+    }
+    if (!targetPhone.trim() && !relayPhone.trim()) {
       setSmsStatus("Enter a Target Phone or Trusted Relay Phone.");
       return;
     }
     const payload = {
-      enabled,
-      target_phone: enabled ? targetPhone.trim() : "",
-      relay_phone: enabled ? relayPhone.trim() : "",
+      enabled: true,
+      target_phone: targetPhone.trim(),
+      relay_phone: relayPhone.trim(),
       target_email: "",
       interval_sec: smsInterval,
       updated_at: Date.now(),
@@ -735,7 +767,7 @@ export default function DashboardPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    setSmsStatus(res.ok ? (enabled ? "Live SMS Tracking started." : "SMS Tracking stopped.") : `Error HTTP ${res.status}`);
+    setSmsStatus(res.ok ? "Live SMS Tracking started (auto-stops after 30 SMS / 30 min)." : `Error HTTP ${res.status}`);
     if (res.ok) fetchAll();
   }
 
@@ -963,25 +995,28 @@ export default function DashboardPage() {
             </div>
           ) : showResetKey ? (
             <>
-              <p>Verify ownership using your <strong>Family Name or Join Code</strong> plus your <strong>Recovery Email/Phrase</strong> OR any connected phone&apos;s <strong>Pairing Key / Web PIN</strong>.</p>
+              <p>To reset your forgotten <strong>Admin Key</strong>, enter 2 simple things:</p>
+              <label className="field-label" style={{ textAlign: "left", margin: "4px 0 0" }}>1. Family Name OR Join Code</label>
               <input
                 type="text"
                 className="text-input"
-                placeholder="Family Name or Join Code (e.g. admin or FAM-AXMG)"
+                placeholder="e.g. admin  or  FAM-AXMG"
                 value={resetFamIdent}
                 onChange={(e) => setResetFamIdent(e.target.value)}
               />
+              <label className="field-label" style={{ textAlign: "left", margin: "4px 0 0" }}>2. Recovery Email/Word  OR  Phone Pairing Key / Web PIN</label>
               <input
                 type="password"
                 className="text-input mono"
-                placeholder="Recovery Email/Phrase OR Phone Pairing Key / Web PIN"
+                placeholder="If no email was set, enter Pairing Key from phone Log tab"
                 value={resetProof}
                 onChange={(e) => setResetProof(e.target.value)}
               />
+              <label className="field-label" style={{ textAlign: "left", margin: "4px 0 0" }}>3. New Admin Key (optional)</label>
               <input
                 type="text"
                 className="text-input mono"
-                placeholder="New Admin Key (optional — leave blank to auto-generate)"
+                placeholder="Leave blank to auto-generate one"
                 value={resetNewAdminKey}
                 onChange={(e) => setResetNewAdminKey(e.target.value)}
               />
@@ -1340,6 +1375,9 @@ export default function DashboardPage() {
                             <span className="fam-chip"><Battery size={11} /> {st.battery_pct >= 0 ? `${st.battery_pct}%` : "--"}</span>
                             <span className="fam-chip"><Wifi size={11} /> {st.network || "Unknown"}</span>
                             <span className={`fam-chip ${st.armed ? "ok" : ""}`}>{st.armed ? "Armed" : "Standby"}</span>
+                            {(st.sms_tracking_active === true || d?.emergency_redirect?.enabled === true) && (
+                              <span className="fam-chip err">⚠ SMS LIVE</span>
+                            )}
                             {warns.map((w) => (
                               <span key={w} className="fam-chip err">⚠ {w}</span>
                             ))}
@@ -1368,6 +1406,15 @@ export default function DashboardPage() {
                             >
                               Stop
                             </button>
+                            {(st.sms_tracking_active === true || d?.emergency_redirect?.enabled === true) && (
+                              <button
+                                className="btn-danger small-btn"
+                                style={{ marginLeft: 0 }}
+                                onClick={() => emergencyStopAllSms(id)}
+                              >
+                                Stop SMS
+                              </button>
+                            )}
                             {sessionRole === "family" && (
                               <button className="table-btn" style={{ marginLeft: "auto", color: "#fb7185" }} onClick={() => removeFamilyMember(id)}>
                                 Remove
@@ -1714,7 +1761,15 @@ export default function DashboardPage() {
                       </button>
                       <span className="save-feedback">{smsStatus}</span>
                     </div>
+                    <button
+                      className="btn-danger"
+                      style={{ width: "100%", justifyContent: "center", marginTop: 6 }}
+                      onClick={() => emergencyStopAllSms()}
+                    >
+                      <PowerOff size={15} /> EMERGENCY STOP ALL SMS
+                    </button>
                     <div className="field-hint">
+                      Always active even after page refresh • Auto-stops at 30 SMS / 30 min max safety cap.<br />
                       Offline SMS: <code>AT#PIN#TRACK_SMS</code> • <code>AT#PIN#TRACK_SMS 0300...</code> • <code>AT#PIN#STOP_SMS</code>
                     </div>
                   </div>

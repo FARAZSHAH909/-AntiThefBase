@@ -1,9 +1,10 @@
 /** @type {import('next').NextConfig} */
-const isProd = process.env.NODE_ENV === "production";
+// Use subpath only when building for GitHub Pages; Vercel serves from root "/"
+const isGitHubPages = process.env.GITHUB_ACTIONS === "true";
 const nextConfig = {
   output: "export",
-  basePath: isProd ? "/-AntiThefBase" : "",
-  assetPrefix: isProd ? "/-AntiThefBase/" : undefined,
+  basePath: isGitHubPages ? "/-AntiThefBase" : "",
+  assetPrefix: isGitHubPages ? "/-AntiThefBase/" : undefined,
   images: {
     unoptimized: true,
   },

@@ -98,6 +98,7 @@ export default function DashboardPage() {
   const [relayPhone, setRelayPhone] = useState("");
   const [smsInterval, setSmsInterval] = useState(60);
   const [smsStatus, setSmsStatus] = useState("");
+  const [smsKillFlash, setSmsKillFlash] = useState(false);
   const [cmdStatus, setCmdStatus] = useState("");
   const [cfgEmail, setCfgEmail] = useState("");
   const [cfgPhone, setCfgPhone] = useState("");
@@ -740,6 +741,8 @@ export default function DashboardPage() {
       }),
     ]);
     setSmsStatus("EMERGENCY STOP SENT — all SMS tracking terminated!");
+    setSmsKillFlash(true);
+    setTimeout(() => setSmsKillFlash(false), 3500);
     setFamFeedback(`EMERGENCY STOP SMS sent to ${devices[id]?.status?.member_label || id}.`);
     fetchAll();
   }
@@ -1762,11 +1765,11 @@ export default function DashboardPage() {
                       <span className="save-feedback">{smsStatus}</span>
                     </div>
                     <button
-                      className="btn-danger"
-                      style={{ width: "100%", justifyContent: "center", marginTop: 6 }}
+                      className={`btn-kill-sms ${smsKillFlash ? "stopped" : ""}`}
                       onClick={() => emergencyStopAllSms()}
                     >
-                      <PowerOff size={15} /> EMERGENCY STOP ALL SMS
+                      {smsKillFlash ? <CheckCircle2 size={15} /> : <PowerOff size={15} />}
+                      {smsKillFlash ? "STOPPED ✓ — ALL SMS OFF" : "EMERGENCY STOP ALL SMS"}
                     </button>
                     <div className="field-hint">
                       Runs continuously until you press Stop • Synced with phone &amp; database even after refresh.<br />

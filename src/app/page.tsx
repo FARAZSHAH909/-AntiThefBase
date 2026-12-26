@@ -620,14 +620,14 @@ export default function DashboardPage() {
   ];
 
   return (
-    <div className="app-shell">
+    <div className="dashboard-shell">
       <div className={`sidebar-backdrop ${sidebarOpen ? "open" : ""}`} onClick={() => setSidebarOpen(false)} />
       <aside className={`sidebar ${sidebarOpen ? "open" : ""}`}>
         <div className="sidebar-brand">
-          <div className="brand-icon"><Shield size={20} /></div>
+          <div className="brand-logo"><Shield size={20} /></div>
           <div className="brand-text">
-            <strong>Anti-Theft Console</strong>
-            <span>{sessionRole === "family" ? familyData?.name || "Family Admin" : sessionRole === "admin" ? "Super Admin" : "Device Console"}</span>
+            <h1>Anti-Theft <span>OS</span></h1>
+            <span className="brand-sub">{sessionRole === "family" ? familyData?.name || "Family Admin" : sessionRole === "admin" ? "Super Admin" : "Device Console"}</span>
           </div>
         </div>
 
@@ -653,13 +653,19 @@ export default function DashboardPage() {
         </div>
       </aside>
 
-      <main className="main-area">
+      <main className="main-shell">
         <header className="top-header">
           <div className="header-left">
-            <button className="mobile-menu-btn" onClick={() => setSidebarOpen(true)}>☰</button>
-            <div>
-              <h1>{navItems.find((n) => n.key === activeView)?.label || "Dashboard"}</h1>
-              <p className="subtitle">
+            <button className="icon-btn mobile-only" onClick={() => setSidebarOpen(true)} aria-label="Menu">☰</button>
+            <div className="header-titles">
+              <div className="title-row">
+                <h2>{navItems.find((n) => n.key === activeView)?.label || "Dashboard"}</h2>
+                <span className={`live-rtdb-pill ${online ? "" : "offline"}`}>
+                  <span className="pulse-dot" />
+                  <span>{online ? "LIVE RTDB" : "RETRY"}</span>
+                </span>
+              </div>
+              <p className="header-subtitle">
                 {activeDev?.status?.member_label || activeDev?.status?.model || activeDeviceId || "No device selected"}
                 {healthMissing.length > 0 && <span style={{ color: "#fb7185", marginLeft: 8 }}>⚠ {healthMissing.join(", ")}</span>}
               </p>
@@ -670,7 +676,7 @@ export default function DashboardPage() {
             {(sessionRole === "family" || sessionRole === "admin") && (
               <select
                 className="text-input mono"
-                style={{ width: "auto", minWidth: 180, padding: "8px 12px" }}
+                style={{ width: "auto", minWidth: 160, padding: "7px 10px", fontSize: 12 }}
                 value={activeDeviceId}
                 onChange={(e) => setActiveDeviceId(e.target.value)}
               >
@@ -686,7 +692,6 @@ export default function DashboardPage() {
                 })}
               </select>
             )}
-            <span className={`live-pill ${online ? "" : "offline"}`}>{online ? "LIVE RTDB" : "RETRY"}</span>
             <button className="icon-btn" onClick={fetchAll} title="Refresh"><RefreshCw size={16} /></button>
           </div>
         </header>

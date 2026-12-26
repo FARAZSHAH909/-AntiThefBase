@@ -222,7 +222,7 @@ export default function DashboardPage() {
   useEffect(() => {
     if (!sessionRole) return;
     fetchAll();
-    const timer = setInterval(fetchAll, 8000);
+    const timer = setInterval(fetchAll, 3000);
     return () => clearInterval(timer);
   }, [sessionRole, fetchAll]);
 
@@ -1354,7 +1354,20 @@ export default function DashboardPage() {
                             </button>
                             <button className="table-btn" style={{ marginLeft: 0 }} onClick={() => sendCommand("LOCATE", id)}>Locate</button>
                             <button className="table-btn" style={{ marginLeft: 0 }} onClick={() => sendCommand("LOCK", id)}>Lock</button>
-                            <button className="table-btn" style={{ marginLeft: 0 }} onClick={() => sendCommand("SIREN", id)}>Siren</button>
+                            <button
+                              className="table-btn"
+                              style={{ marginLeft: 0, color: st.siren_active ? "#fb7185" : undefined }}
+                              onClick={() => sendCommand("SIREN", id)}
+                            >
+                              {st.siren_active ? "Siren ON" : "Siren"}
+                            </button>
+                            <button
+                              className={st.siren_active ? "btn-danger small-btn" : "table-btn"}
+                              style={{ marginLeft: 0 }}
+                              onClick={() => sendCommand("STOP", id)}
+                            >
+                              Stop
+                            </button>
                             {sessionRole === "family" && (
                               <button className="table-btn" style={{ marginLeft: "auto", color: "#fb7185" }} onClick={() => removeFamilyMember(id)}>
                                 Remove

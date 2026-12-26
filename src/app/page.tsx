@@ -46,8 +46,23 @@ export default function DashboardPage() {
   const [accessError, setAccessError] = useState("");
   const [showCreateFam, setShowCreateFam] = useState(false);
   const [newFamName, setNewFamName] = useState("");
+  const [newFamRecovery, setNewFamRecovery] = useState("");
   const [createdCreds, setCreatedCreds] = useState<{ code: string; adminKey: string; name: string } | null>(null);
   const [credsCopied, setCredsCopied] = useState("");
+
+  // Forgot / Reset Admin Key & Family Key state
+  const [showResetKey, setShowResetKey] = useState(false);
+  const [resetFamIdent, setResetFamIdent] = useState("");
+  const [resetProof, setResetProof] = useState("");
+  const [resetNewAdminKey, setResetNewAdminKey] = useState("");
+  const [resetAlsoJoinCode, setResetAlsoJoinCode] = useState(false);
+  const [resetResult, setResetResult] = useState<{ code: string; adminKey: string; oldCode?: string } | null>(null);
+
+  // In-console Security Keys rotation state
+  const [customAdminKey, setCustomAdminKey] = useState("");
+  const [recoveryInput, setRecoveryInput] = useState("");
+  const [rotatedKeyDisplay, setRotatedKeyDisplay] = useState("");
+  const [keyActionMsg, setKeyActionMsg] = useState("");
 
   const [devices, setDevices] = useState<Record<string, any>>({});
   const [activeDeviceId, setActiveDeviceId] = useState("");
@@ -131,7 +146,12 @@ export default function DashboardPage() {
         const res = await fetch(`${base}/antitheft_devices/${encodeURIComponent(lockedDeviceId)}.json`, { cache: "no-store" });
         if (res.ok) {
           const data = await res.json();
-          setDevices(data ? { [lockedDeviceId]: data } : {});
+          if (!data) {
+            signOut();
+            setAccessError("Device node was deleted from database — signed out.");
+            return;
+          }
+          setDevices({ [lockedDeviceId]: data });
           setActiveDeviceId(lockedDeviceId);
           setOnline(true);
         }
@@ -144,6 +164,18 @@ export default function DashboardPage() {
         ]);
         if (fRes.ok && dRes.ok) {
           const fData = await fRes.json();
+          if (!fData || fData.migrated_to) {
+            if (fData?.migrated_to) {
+              const nextCode = String(fData.migrated_to).trim().toUpperCase();
+              localStorage.setItem("at_nx_fam", nextCode);
+              setFamilyId(nextCode);
+              return;
+            }
+            // Family node was deleted from Firebase — sign out cleanly!
+            signOut();
+            setAccessError("Family was deleted from database — signed out.");
+            return;
+          }
           const allDevs = (await dRes.json()) || {};
           setFamilyData(fData || null);
           const membersObj = fData?.members || {};
@@ -322,7 +354,9 @@ export default function DashboardPage() {
     const code = generateJoinCode();
     const adminKey = generateAdminKey();
     const adminKeyHash = await sha256Hex(adminKey);
-    const payload = {
+    const rec = newFamRecovery.trim();
+    const recoveryHash = rec ? await sha256Hex(rec) : "";
+    const payload: Record<string, any> = {
       name,
       join_code: code,
       admin_key_hash: adminKeyHash,
@@ -330,6 +364,7 @@ export default function DashboardPage() {
       defaults: { owner_email: "", trusted_phone: "", apps_script_url: "", sms_pin: "" },
       members: {},
     };
+    if (recoveryHash) payload.recovery_hash = recoveryHash;
     const res = await fetch(`${rtdbUrl}/antitheft_families/${code}.json`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -342,8 +377,185 @@ export default function DashboardPage() {
       setFamilyId(code);
       setFamilyData(payload);
       setShowCreateFam(false);
+      setNewFamRecovery("");
     } else {
       setAccessError(`Could not create family (HTTP ${res.status}).`);
+    }
+  }
+
+  // Migrate family to a brand-new Join Code without disconnecting existing phones!
+  async function rotateJoinCodeForFamily(oldCode: string, famObj: any): Promise<string | null> {
+    const newCode = generateJoinCode();
+    const nextPayload = { ...famObj, join_code: newCode, migrated_to: null, rotated_at: Date.now() };
+    const putRes = await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(newCode)}.json`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(nextPayload),
+    });
+    if (!putRes.ok) return null;
+    // Leave redirect stub on old code so connected member phones auto-upgrade without logging out,
+    // while new devices cannot join with the expired old code!
+    await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(oldCode)}.json`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ migrated_to: newCode, rotated_at: Date.now() }),
+    });
+    localStorage.setItem("at_nx_fam", newCode);
+    setFamilyId(newCode);
+    setFamilyData(nextPayload);
+    return newCode;
+  }
+
+  async function resetForgottenFamilyKeys() {
+    const ident = resetFamIdent.trim();
+    const proof = resetProof.trim();
+    if (!ident || !proof) {
+      setAccessError("Enter Family Name/Code AND your Recovery Phrase/Email or a connected phone's Pairing Key.");
+      return;
+    }
+    setAccessError("Verifying ownership...");
+    try {
+      const base = rtdbUrl.replace(/\/+$/, "");
+      const [fRes, dRes] = await Promise.all([
+        fetch(`${base}/antitheft_families.json`, { cache: "no-store" }),
+        fetch(`${base}/antitheft_devices.json`, { cache: "no-store" }),
+      ]);
+      if (!fRes.ok) {
+        setAccessError(`Firebase error (HTTP ${fRes.status}).`);
+        return;
+      }
+      const fams = (await fRes.json()) || {};
+      const allDevs = (dRes.ok ? await dRes.json() : {}) || {};
+      const identUpper = ident.toUpperCase();
+
+      // Match by Join Code OR Family Name (skip migrated stubs)
+      const candidates = Object.entries<any>(fams).filter(([fId, fam]) => {
+        if (!fam || fam.migrated_to) return false;
+        return fId.toUpperCase() === identUpper || String(fam.name || "").trim().toUpperCase() === identUpper;
+      });
+      if (candidates.length === 0) {
+        setAccessError("No active family matched that Name or Join Code.");
+        return;
+      }
+
+      const proofHash = await sha256Hex(proof);
+      const proofLower = proof.toLowerCase();
+      let matchedEntry: [string, any] | null = null;
+
+      for (const [fId, fam] of candidates) {
+        const recMatch = typeof fam?.recovery_hash === "string" && fam.recovery_hash.toLowerCase() === proofHash;
+        const emailMatch =
+          fam?.defaults?.owner_email && String(fam.defaults.owner_email).trim().toLowerCase() === proofLower;
+        let deviceKeyMatch = false;
+        Object.keys(fam?.members || {}).forEach((devId) => {
+          const st = allDevs[devId]?.status || {};
+          if (
+            (typeof st.pairing_key_hash === "string" && st.pairing_key_hash.toLowerCase() === proofHash) ||
+            (typeof st.web_pin_hash === "string" && st.web_pin_hash.toLowerCase() === proofHash)
+          ) {
+            deviceKeyMatch = true;
+          }
+        });
+        if (recMatch || emailMatch || deviceKeyMatch) {
+          matchedEntry = [fId, fam];
+          break;
+        }
+      }
+
+      if (!matchedEntry) {
+        setAccessError("Verification failed. Enter the matching Recovery Email/Phrase or a connected phone's Pairing Key / Web PIN.");
+        return;
+      }
+
+      const [targetCode, targetFam] = matchedEntry;
+      const rawNewKey = resetNewAdminKey.trim();
+      if (rawNewKey && rawNewKey.replace(/[-\s]/g, "").length < 4) {
+        setAccessError("New Admin Key must be at least 4 characters.");
+        return;
+      }
+      const nextAdminKey = rawNewKey ? rawNewKey.toUpperCase() : generateAdminKey();
+      const nextAdminHash = await sha256Hex(nextAdminKey);
+
+      await fetch(`${base}/antitheft_families/${encodeURIComponent(targetCode)}/admin_key_hash.json`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(nextAdminHash),
+      });
+      const updatedFam = { ...targetFam, admin_key_hash: nextAdminHash };
+      let finalCode = targetCode;
+      let oldCode: string | undefined;
+      if (resetAlsoJoinCode) {
+        const rotated = await rotateJoinCodeForFamily(targetCode, updatedFam);
+        if (rotated) {
+          oldCode = targetCode;
+          finalCode = rotated;
+        }
+      } else {
+        localStorage.setItem("at_nx_fam", targetCode);
+        setFamilyId(targetCode);
+        setFamilyData(updatedFam);
+      }
+      localStorage.setItem("at_nx_role", "family");
+      setResetResult({ code: finalCode, adminKey: nextAdminKey, oldCode });
+      setAccessError("");
+      setResetProof("");
+      setResetNewAdminKey("");
+    } catch (e: any) {
+      setAccessError(`Reset error: ${e.message}`);
+    }
+  }
+
+  async function rotateAdminKeyInConsole() {
+    if (!familyId || sessionRole !== "family") return;
+    const raw = customAdminKey.trim();
+    if (raw && raw.replace(/[-\s]/g, "").length < 4) {
+      setKeyActionMsg("Admin Key must be at least 4 characters.");
+      return;
+    }
+    const nextKey = raw ? raw.toUpperCase() : generateAdminKey();
+    const nextHash = await sha256Hex(nextKey);
+    const res = await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(familyId)}/admin_key_hash.json`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(nextHash),
+    });
+    if (res.ok) {
+      setRotatedKeyDisplay(nextKey);
+      setCustomAdminKey("");
+      setKeyActionMsg("Admin Key updated! Save this new key safely right now.");
+      fetchAll();
+    } else {
+      setKeyActionMsg(`Failed HTTP ${res.status}`);
+    }
+  }
+
+  async function handleConsoleRotateJoinCode() {
+    if (!familyId || !familyData || sessionRole !== "family") return;
+    const rotated = await rotateJoinCodeForFamily(familyId, familyData);
+    if (rotated) {
+      setKeyActionMsg(`Join Code rotated to ${rotated}! Connected phones auto-upgrade seamlessly.`);
+    } else {
+      setKeyActionMsg("Could not rotate Join Code.");
+    }
+  }
+
+  async function saveRecoveryPhrase() {
+    if (!familyId || sessionRole !== "family") return;
+    const val = recoveryInput.trim();
+    if (val.length < 4) {
+      setKeyActionMsg("Recovery Email or Phrase must be at least 4 characters.");
+      return;
+    }
+    const hash = await sha256Hex(val);
+    const res = await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(familyId)}/recovery_hash.json`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(hash),
+    });
+    if (res.ok) {
+      setRecoveryInput("");
+      setKeyActionMsg("Recovery phrase/email saved (SHA-256 hashed)!");
+      fetchAll();
     }
   }
 
@@ -380,6 +592,11 @@ export default function DashboardPage() {
     setSessionPairingKey("");
     setCreatedCreds(null);
     setConfirmDeleteFam(false);
+    setAccessError("");
+    setShowResetKey(false);
+    setResetResult(null);
+    setRotatedKeyDisplay("");
+    setKeyActionMsg("");
     setFamEmail("");
     setFamPhone("");
     setFamScript("");
@@ -644,16 +861,66 @@ export default function DashboardPage() {
   }
 
   // =========================================================================
-  // DUAL-MODE ACCESS GATE (Family Login vs Manual Login)
+  // DUAL-MODE ACCESS GATE (Family Login vs Manual Login + Key Recovery)
   // =========================================================================
-  if (!sessionRole || createdCreds) {
+  if (!sessionRole || createdCreds || resetResult) {
     return (
       <div className="access-gate">
         <div className="access-card access-card-wide">
           <div className="access-logo"><Shield size={26} /></div>
-          <h2>{createdCreds ? `${createdCreds.name} Created!` : "Stealth Anti-Theft Console"}</h2>
+          <h2>
+            {createdCreds
+              ? `${createdCreds.name} Created!`
+              : resetResult
+                ? "Keys Reset Successfully!"
+                : showResetKey
+                  ? "Reset Admin / Family Key"
+                  : "Stealth Anti-Theft Console"}
+          </h2>
 
-          {createdCreds ? (
+          {resetResult ? (
+            <div style={{ textAlign: "left", display: "flex", flexDirection: "column", gap: 12 }}>
+              <p style={{ color: "#cbd5e1", fontSize: 13, margin: 0 }}>
+                Save your NEW credentials safely right now{resetResult.oldCode ? ` (old code ${resetResult.oldCode} retired)` : ""}:
+              </p>
+              <div className="cred-box emerald">
+                <div className="metric-label">FAMILY JOIN CODE</div>
+                <div className="cred-row">
+                  <span className="mono cred-code emerald-text">{resetResult.code}</span>
+                  <button
+                    className="btn-surface small"
+                    onClick={() => { navigator.clipboard?.writeText(resetResult.code); setCredsCopied("Join Code copied!"); }}
+                  >
+                    <Copy size={13} /> Copy
+                  </button>
+                </div>
+              </div>
+              <div className="cred-box">
+                <div className="metric-label">NEW FAMILY ADMIN KEY</div>
+                <div className="cred-row">
+                  <span className="mono cred-code">{resetResult.adminKey}</span>
+                  <button
+                    className="btn-surface small"
+                    onClick={() => { navigator.clipboard?.writeText(resetResult.adminKey); setCredsCopied("Admin Key copied!"); }}
+                  >
+                    <Copy size={13} /> Copy
+                  </button>
+                </div>
+              </div>
+              {credsCopied && <div className="save-feedback" style={{ textAlign: "center" }}>{credsCopied}</div>}
+              <button
+                className="btn-emerald access-btn"
+                onClick={() => {
+                  setResetResult(null);
+                  setShowResetKey(false);
+                  setSessionRole("family");
+                  setActiveView("family");
+                }}
+              >
+                Open Family Admin Dashboard
+              </button>
+            </div>
+          ) : createdCreds ? (
             <div style={{ textAlign: "left", display: "flex", flexDirection: "column", gap: 12 }}>
               <p style={{ color: "#cbd5e1", fontSize: 13, margin: 0 }}>
                 Save BOTH codes safely right now. Only keep the Admin Key private!
@@ -694,6 +961,42 @@ export default function DashboardPage() {
                 Open Family Admin Dashboard
               </button>
             </div>
+          ) : showResetKey ? (
+            <>
+              <p>Verify ownership using your <strong>Family Name or Join Code</strong> plus your <strong>Recovery Email/Phrase</strong> OR any connected phone&apos;s <strong>Pairing Key / Web PIN</strong>.</p>
+              <input
+                type="text"
+                className="text-input"
+                placeholder="Family Name or Join Code (e.g. admin or FAM-AXMG)"
+                value={resetFamIdent}
+                onChange={(e) => setResetFamIdent(e.target.value)}
+              />
+              <input
+                type="password"
+                className="text-input mono"
+                placeholder="Recovery Email/Phrase OR Phone Pairing Key / Web PIN"
+                value={resetProof}
+                onChange={(e) => setResetProof(e.target.value)}
+              />
+              <input
+                type="text"
+                className="text-input mono"
+                placeholder="New Admin Key (optional — leave blank to auto-generate)"
+                value={resetNewAdminKey}
+                onChange={(e) => setResetNewAdminKey(e.target.value)}
+              />
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "#cbd5e1", textAlign: "left", cursor: "pointer" }}>
+                <input type="checkbox" checked={resetAlsoJoinCode} onChange={(e) => setResetAlsoJoinCode(e.target.checked)} />
+                Also rotate Family Join Code (old code expires, connected phones stay linked)
+              </label>
+              <button className="btn-emerald access-btn" onClick={resetForgottenFamilyKeys}>
+                Verify &amp; Reset Key
+              </button>
+              <button className="btn-surface access-btn" onClick={() => { setShowResetKey(false); setAccessError(""); }}>
+                Back to Sign In
+              </button>
+              <div className="access-error">{accessError}</div>
+            </>
           ) : showCreateFam ? (
             <>
               <p>Create one private Family Admin Console. Every member phone keeps its own isolated data node.</p>
@@ -703,6 +1006,13 @@ export default function DashboardPage() {
                 placeholder="Family Name (e.g. Shah Family)"
                 value={newFamName}
                 onChange={(e) => setNewFamName(e.target.value)}
+              />
+              <input
+                type="text"
+                className="text-input"
+                placeholder="Recovery Email or Secret Phrase (for Admin Key reset)"
+                value={newFamRecovery}
+                onChange={(e) => setNewFamRecovery(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && createFamily()}
               />
               <button className="btn-emerald access-btn" onClick={createFamily}>
@@ -746,6 +1056,13 @@ export default function DashboardPage() {
                   </button>
                   <button className="btn-surface access-btn" onClick={() => { setShowCreateFam(true); setAccessError(""); }}>
                     <Plus size={16} /> Create New Family (Admin)
+                  </button>
+                  <button
+                    className="adv-toggle-btn"
+                    style={{ margin: "2px auto 0", border: "none", color: "#34d399" }}
+                    onClick={() => { setShowResetKey(true); setAccessError(""); }}
+                  >
+                    Forgot Admin Key? Reset by Family Name
                   </button>
                 </>
               ) : (
@@ -1148,6 +1465,78 @@ export default function DashboardPage() {
                   </div>
                 )}
               </div>
+
+              {/* Family Security Keys Management: Rotate Admin Key, Join Code & Recovery */}
+              {sessionRole === "family" && (
+                <div className="section-card">
+                  <div className="section-head">
+                    <div>
+                      <h3>Security Keys &amp; Recovery ({familyData?.name || familyId})</h3>
+                      <p>Rotate your Admin Key or Family Join Code anytime. Connected phones auto-upgrade with zero disconnect.</p>
+                    </div>
+                    <span className={`badge-pill ${familyData?.recovery_hash ? "emerald" : "rose"}`}>
+                      {familyData?.recovery_hash ? "Recovery Set" : "No Recovery Phrase"}
+                    </span>
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))", gap: 14 }}>
+                    <div className="cred-box">
+                      <div className="metric-label">ROTATE / RESET ADMIN KEY</div>
+                      <input
+                        className="text-input mono"
+                        style={{ marginTop: 8 }}
+                        placeholder="Custom key (or blank = random)"
+                        value={customAdminKey}
+                        onChange={(e) => setCustomAdminKey(e.target.value)}
+                      />
+                      <button className="btn-emerald small-btn" style={{ marginTop: 8 }} onClick={rotateAdminKeyInConsole}>
+                        <KeyRound size={13} /> Reset Admin Key
+                      </button>
+                      {rotatedKeyDisplay && (
+                        <div className="cred-row" style={{ marginTop: 10 }}>
+                          <span className="mono emerald-text" style={{ fontWeight: 700, fontSize: 15 }}>{rotatedKeyDisplay}</span>
+                          <button
+                            className="btn-surface small"
+                            onClick={() => { navigator.clipboard?.writeText(rotatedKeyDisplay); setKeyActionMsg("New Admin Key copied!"); }}
+                          >
+                            <Copy size={12} /> Copy
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="cred-box emerald">
+                      <div className="metric-label">FAMILY JOIN CODE</div>
+                      <div className="cred-row" style={{ marginTop: 8 }}>
+                        <span className="mono cred-code emerald-text">{familyId}</span>
+                        <button
+                          className="btn-surface small"
+                          onClick={() => { navigator.clipboard?.writeText(familyId); setKeyActionMsg("Join Code copied!"); }}
+                        >
+                          <Copy size={12} /> Copy
+                        </button>
+                      </div>
+                      <button className="btn-surface small" style={{ marginTop: 10 }} onClick={handleConsoleRotateJoinCode}>
+                        <RefreshCw size={12} /> Rotate Family Join Code
+                      </button>
+                    </div>
+
+                    <div className="cred-box">
+                      <div className="metric-label">RECOVERY EMAIL / PHRASE</div>
+                      <input
+                        className="text-input"
+                        style={{ marginTop: 8 }}
+                        placeholder="New recovery word or email"
+                        value={recoveryInput}
+                        onChange={(e) => setRecoveryInput(e.target.value)}
+                      />
+                      <button className="btn-surface small" style={{ marginTop: 8 }} onClick={saveRecoveryPhrase}>
+                        <CheckCircle2 size={12} /> Save Recovery Hash
+                      </button>
+                    </div>
+                  </div>
+                  {keyActionMsg && <div className="save-feedback" style={{ marginTop: 12 }}>{keyActionMsg}</div>}
+                </div>
+              )}
             </div>
           )}
 

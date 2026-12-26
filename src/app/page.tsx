@@ -767,7 +767,7 @@ export default function DashboardPage() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     });
-    setSmsStatus(res.ok ? "Live SMS Tracking started (auto-stops after 30 SMS / 30 min)." : `Error HTTP ${res.status}`);
+    setSmsStatus(res.ok ? "Live SMS Tracking started (runs until you press Stop)." : `Error HTTP ${res.status}`);
     if (res.ok) fetchAll();
   }
 
@@ -1769,7 +1769,7 @@ export default function DashboardPage() {
                       <PowerOff size={15} /> EMERGENCY STOP ALL SMS
                     </button>
                     <div className="field-hint">
-                      Always active even after page refresh • Auto-stops at 30 SMS / 30 min max safety cap.<br />
+                      Runs continuously until you press Stop • Synced with phone &amp; database even after refresh.<br />
                       Offline SMS: <code>AT#PIN#TRACK_SMS</code> • <code>AT#PIN#TRACK_SMS 0300...</code> • <code>AT#PIN#STOP_SMS</code>
                     </div>
                   </div>

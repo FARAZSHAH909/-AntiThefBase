@@ -11,7 +11,8 @@ import {
 } from "lucide-react";
 import {
   DEFAULT_RTDB, sha256Hex, verifyRelaySignature, generateJoinCode,
-  generateAdminKey, formatTimeAgo, formatDateTime, haversineMeters, normalizePoint
+  generateAdminKey, formatTimeAgo, formatDateTime, haversineMeters, normalizePoint,
+  isValidAppsScriptUrl, escapeCsvCell
 } from "@/lib/firebase";
 import type { MapPoint } from "@/components/LeafletMap";
 
@@ -128,14 +129,6 @@ export default function DashboardPage() {
       setSessionPairingKey(pkey);
       if (role === "device" && devId) setActiveDeviceId(devId);
       if (role === "family") setActiveView("family");
-    }
-    const params = new URLSearchParams(window.location.search);
-    const pair = (params.get("pair") || "").trim();
-    if (pair) {
-      try { window.history.replaceState({}, document.title, window.location.pathname); } catch {}
-      setGateTab("manual");
-      setAccessInput(pair);
-      unlockWithKey(pair, "manual");
     }
   }, []);
 
@@ -352,7 +345,19 @@ export default function DashboardPage() {
 
   async function createFamily() {
     const name = newFamName.trim() || "My Family";
-    const code = generateJoinCode();
+    let code = "";
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = generateJoinCode();
+      const checkRes = await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(candidate)}.json`, { cache: "no-store" });
+      if (checkRes.ok && (await checkRes.json()) === null) {
+        code = candidate;
+        break;
+      }
+    }
+    if (!code) {
+      setAccessError("Could not allocate a unique Join Code. Please try again.");
+      return;
+    }
     const adminKey = generateAdminKey();
     const adminKeyHash = await sha256Hex(adminKey);
     const rec = newFamRecovery.trim();
@@ -366,7 +371,7 @@ export default function DashboardPage() {
       members: {},
     };
     if (recoveryHash) payload.recovery_hash = recoveryHash;
-    const res = await fetch(`${rtdbUrl}/antitheft_families/${code}.json`, {
+    const res = await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(code)}.json`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -470,18 +475,22 @@ export default function DashboardPage() {
 
       const [targetCode, targetFam] = matchedEntry;
       const rawNewKey = resetNewAdminKey.trim();
-      if (rawNewKey && rawNewKey.replace(/[-\s]/g, "").length < 4) {
-        setAccessError("New Admin Key must be at least 4 characters.");
+      if (rawNewKey && rawNewKey.replace(/[-\s]/g, "").length < 8) {
+        setAccessError("New Admin Key must be at least 8 characters.");
         return;
       }
       const nextAdminKey = rawNewKey ? rawNewKey.toUpperCase() : generateAdminKey();
       const nextAdminHash = await sha256Hex(nextAdminKey);
 
-      await fetch(`${base}/antitheft_families/${encodeURIComponent(targetCode)}/admin_key_hash.json`, {
+      const putKeyRes = await fetch(`${base}/antitheft_families/${encodeURIComponent(targetCode)}/admin_key_hash.json`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(nextAdminHash),
       });
+      if (!putKeyRes.ok) {
+        setAccessError(`Failed to update Admin Key (HTTP ${putKeyRes.status}).`);
+        return;
+      }
       const updatedFam = { ...targetFam, admin_key_hash: nextAdminHash };
       let finalCode = targetCode;
       let oldCode: string | undefined;
@@ -509,8 +518,8 @@ export default function DashboardPage() {
   async function rotateAdminKeyInConsole() {
     if (!familyId || sessionRole !== "family") return;
     const raw = customAdminKey.trim();
-    if (raw && raw.replace(/[-\s]/g, "").length < 4) {
-      setKeyActionMsg("Admin Key must be at least 4 characters.");
+    if (raw && raw.replace(/[-\s]/g, "").length < 8) {
+      setKeyActionMsg("Admin Key must be at least 8 characters.");
       return;
     }
     const nextKey = raw ? raw.toUpperCase() : generateAdminKey();
@@ -573,9 +582,13 @@ export default function DashboardPage() {
         }).catch(() => null)
       )
     );
-    await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(familyId)}.json`, {
+    const delRes = await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(familyId)}.json`, {
       method: "DELETE",
     });
+    if (!delRes.ok) {
+      setFamFeedback(`Could not delete family (HTTP ${delRes.status}).`);
+      return;
+    }
     signOut();
   }
 
@@ -780,7 +793,13 @@ export default function DashboardPage() {
     if (!extraPatch) {
       if (cfgEmail.trim()) payload.owner_email = cfgEmail.trim();
       if (cfgPhone.trim()) payload.trusted_phone = cfgPhone.trim();
-      if (cfgScript.trim()) payload.apps_script_url = cfgScript.trim();
+      if (cfgScript.trim()) {
+        if (!isValidAppsScriptUrl(cfgScript.trim())) {
+          setCfgFeedback("Relay URL must start with https://script.google.com/macros/s/");
+          return;
+        }
+        payload.apps_script_url = cfgScript.trim();
+      }
       if (cfgPin.trim()) {
         if (!/^\d{4,8}$/.test(cfgPin.trim())) {
           setCfgFeedback("SMS PIN must be 4 to 8 digits.");
@@ -809,7 +828,13 @@ export default function DashboardPage() {
     const defaults: Record<string, any> = { updated_at: Date.now() };
     if (famEmail.trim()) defaults.owner_email = famEmail.trim();
     if (famPhone.trim()) defaults.trusted_phone = famPhone.trim();
-    if (famScript.trim()) defaults.apps_script_url = famScript.trim();
+    if (famScript.trim()) {
+      if (!isValidAppsScriptUrl(famScript.trim())) {
+        setFamFeedback("Relay URL must start with https://script.google.com/macros/s/");
+        return;
+      }
+      defaults.apps_script_url = famScript.trim();
+    }
     if (famPin.trim()) {
       if (!/^\d{4,8}$/.test(famPin.trim())) {
         setFamFeedback("Shared SMS PIN must be 4 to 8 digits.");
@@ -860,12 +885,27 @@ export default function DashboardPage() {
     if (!directPointsAsc.length) return;
     const rows = ["timestamp,iso,lat,lng,accuracy_m,battery_pct,network,trigger"];
     directPointsAsc.forEach((p) =>
-      rows.push(`${p.timestamp},${new Date(p.timestamp).toISOString()},${p.lat},${p.lng},${p.accuracy},${p.battery},${p.network},${p.trigger}`)
+      rows.push(
+        [
+          p.timestamp,
+          new Date(p.timestamp).toISOString(),
+          p.lat,
+          p.lng,
+          p.accuracy,
+          p.battery,
+          p.network,
+          p.trigger,
+        ]
+          .map(escapeCsvCell)
+          .join(",")
+      )
     );
+    const url = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" }));
-    a.download = `${activeDeviceId || "device"}_gps.csv`;
+    a.href = url;
+    a.download = `${(activeDeviceId || "device").replace(/[^A-Za-z0-9_-]/g, "_")}_gps.csv`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function togglePlay(isRelay: boolean) {

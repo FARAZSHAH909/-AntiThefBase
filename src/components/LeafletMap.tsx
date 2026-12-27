@@ -27,6 +27,15 @@ const TILE_URLS: Record<string, [string, string]> = {
   dark: ["https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", "&copy; OpenStreetMap &copy; CARTO"],
 };
 
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 interface Props {
   points: MapPoint[];
   layer: string;
@@ -129,13 +138,18 @@ export default function LeafletMap({
       const isStart = isRelay && idx === 0;
       if (!isLatest && !isStart && (!showTrail || idx % step !== 0)) return;
 
+      const safeLat = Number(p.lat);
+      const safeLng = Number(p.lng);
+      const mapsHref = Number.isFinite(safeLat) && Number.isFinite(safeLng)
+        ? `https://www.google.com/maps?q=${encodeURIComponent(`${safeLat},${safeLng}`)}`
+        : "#";
       const popup = `<div style="color:#0f172a;font-size:12px;line-height:1.45;">
         <b>${isLatest ? (isRelay ? "Latest Relay Fix" : "Live Location") : isStart ? "Start Point" : `Point #${idx + 1}`}</b>
         ${isRelay ? `<br><span style="color:#0284c7;font-weight:700;">${p.relayVerified ? "VERIFIED KEY" : "VIA SMS RELAY"}</span>` : ""}
-        ${p.relayedFrom ? `<br>From: <b>${p.relayedFrom}</b>` : ""}
-        <br>Time: ${formatDateTime(p.timestamp)}
-        <br>Battery: ${p.battery >= 0 ? `${p.battery}%` : "--"} • ${p.network}
-        <br><a href="https://www.google.com/maps?q=${p.lat},${p.lng}" target="_blank" rel="noopener noreferrer">Open Google Maps</a>
+        ${p.relayedFrom ? `<br>From: <b>${escapeHtml(p.relayedFrom)}</b>` : ""}
+        <br>Time: ${escapeHtml(formatDateTime(p.timestamp))}
+        <br>Battery: ${p.battery >= 0 ? `${escapeHtml(p.battery)}%` : "--"} • ${escapeHtml(p.network)}
+        <br><a href="${mapsHref}" target="_blank" rel="noopener noreferrer">Open Google Maps</a>
       </div>`;
 
       if (isLatest) {
@@ -215,7 +229,7 @@ export default function LeafletMap({
     map.setView([focusPoint.lat, focusPoint.lng], 17, { animate: true });
     L.popup()
       .setLatLng([focusPoint.lat, focusPoint.lng])
-      .setContent(`<div style="color:#0f172a;font-size:12px;">${focusPoint.label}</div>`)
+      .setContent(`<div style="color:#0f172a;font-size:12px;">${escapeHtml(focusPoint.label)}</div>`)
       .openOn(map);
   }, [focusPoint]);
 

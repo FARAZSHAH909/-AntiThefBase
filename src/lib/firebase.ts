@@ -9,6 +9,41 @@ export async function sha256Hex(raw: string): Promise<string> {
     .join("");
 }
 
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const maxLen = Math.max(a.length, b.length);
+  let diff = a.length ^ b.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
+}
+
+function randomChars(chars: string, length: number): string {
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  let out = "";
+  for (let i = 0; i < length; i++) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
+export function isValidAppsScriptUrl(url: string): boolean {
+  const trimmed = String(url || "").trim();
+  return trimmed.startsWith("https://script.google.com/macros/s/");
+}
+
+export function escapeCsvCell(val: unknown): string {
+  let s = String(val ?? "");
+  if (/^[=+\-@\t\r]/.test(s)) {
+    s = `'${s}`;
+  }
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
 export async function verifyRelaySignature(
   deviceId: string,
   pairingKey: string,
@@ -35,26 +70,17 @@ export async function verifyRelaySignature(
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("")
     .toUpperCase();
-  return computed === sig ? "verified" : "invalid";
+  return timingSafeEqualStr(computed, sig) ? "verified" : "invalid";
 }
 
 export function generateJoinCode(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let out = "FAM-";
-  for (let i = 0; i < 4; i++) {
-    out += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return out;
+  return `FAM-${randomChars(chars, 6)}`;
 }
 
 export function generateAdminKey(): string {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let p1 = "", p2 = "";
-  for (let i = 0; i < 4; i++) {
-    p1 += chars[Math.floor(Math.random() * chars.length)];
-    p2 += chars[Math.floor(Math.random() * chars.length)];
-  }
-  return `${p1}-${p2}`;
+  return `${randomChars(chars, 4)}-${randomChars(chars, 4)}-${randomChars(chars, 4)}`;
 }
 
 export function formatTimeAgo(ts: number): string {

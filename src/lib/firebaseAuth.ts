@@ -15,7 +15,7 @@ export async function getWebFirebaseIdToken(apiKey: string): Promise<string> {
         return String(parsed.idToken);
       }
       if (parsed.refreshToken) {
-        const resp = await fetch(`https://securetoken.googleapis.com/v1/token?key=${apiKey}`, {
+        const resp = await fetch(`https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(apiKey)}`, {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(parsed.refreshToken)}`,
@@ -32,7 +32,7 @@ export async function getWebFirebaseIdToken(apiKey: string): Promise<string> {
         }
       }
     }
-    const resp = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${apiKey}`, {
+    const resp = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ returnSecureToken: true }),

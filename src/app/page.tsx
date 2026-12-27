@@ -391,7 +391,17 @@ export default function DashboardPage() {
 
   // Migrate family to a brand-new Join Code without disconnecting existing phones!
   async function rotateJoinCodeForFamily(oldCode: string, famObj: any): Promise<string | null> {
-    const newCode = generateJoinCode();
+    let newCode = "";
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const candidate = generateJoinCode();
+      if (candidate === oldCode) continue;
+      const checkRes = await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(candidate)}.json`, { cache: "no-store" });
+      if (checkRes.ok && (await checkRes.json()) === null) {
+        newCode = candidate;
+        break;
+      }
+    }
+    if (!newCode) return null;
     const nextPayload = { ...famObj, join_code: newCode, migrated_to: null, rotated_at: Date.now() };
     const putRes = await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(newCode)}.json`, {
       method: "PUT",
@@ -401,11 +411,15 @@ export default function DashboardPage() {
     if (!putRes.ok) return null;
     // Leave redirect stub on old code so connected member phones auto-upgrade without logging out,
     // while new devices cannot join with the expired old code!
-    await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(oldCode)}.json`, {
+    const stubRes = await fetch(`${rtdbUrl}/antitheft_families/${encodeURIComponent(oldCode)}.json`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ migrated_to: newCode, rotated_at: Date.now() }),
     });
+    if (!stubRes.ok) {
+      // Best effort: still point admin to newCode, caller can retry cleanup if needed
+      console.warn(`Could not write migration stub on old code (HTTP ${stubRes.status})`);
+    }
     localStorage.setItem("at_nx_fam", newCode);
     setFamilyId(newCode);
     setFamilyData(nextPayload);

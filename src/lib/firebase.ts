@@ -21,8 +21,15 @@ export async function verifyRelaySignature(
   const sig = String(rawPacket.relay_sig || "").trim().toUpperCase();
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || !ts || !sig) return "invalid";
   const normKey = String(pairingKey).trim().toUpperCase().replace(/[-\s]/g, "");
-  const material = `${String(deviceId).trim()}|${normKey}|${ts}|${lat.toFixed(6)},${lng.toFixed(6)}`;
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(material));
+  const material = `${String(deviceId).trim()}|${ts}|${lat.toFixed(6)},${lng.toFixed(6)}`;
+  const cryptoKey = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(normKey),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const buf = await crypto.subtle.sign("HMAC", cryptoKey, new TextEncoder().encode(material));
   const computed = Array.from(new Uint8Array(buf))
     .slice(0, 4)
     .map((b) => b.toString(16).padStart(2, "0"))

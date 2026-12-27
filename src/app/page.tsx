@@ -459,13 +459,10 @@ export default function DashboardPage() {
       }
 
       const proofHash = await sha256Hex(proof);
-      const proofLower = proof.toLowerCase();
       let matchedEntry: [string, any] | null = null;
 
       for (const [fId, fam] of candidates) {
         const recMatch = typeof fam?.recovery_hash === "string" && fam.recovery_hash.toLowerCase() === proofHash;
-        const emailMatch =
-          fam?.defaults?.owner_email && String(fam.defaults.owner_email).trim().toLowerCase() === proofLower;
         let deviceKeyMatch = false;
         Object.keys(fam?.members || {}).forEach((devId) => {
           const st = allDevs[devId]?.status || {};
@@ -476,14 +473,14 @@ export default function DashboardPage() {
             deviceKeyMatch = true;
           }
         });
-        if (recMatch || emailMatch || deviceKeyMatch) {
+        if (recMatch || deviceKeyMatch) {
           matchedEntry = [fId, fam];
           break;
         }
       }
 
       if (!matchedEntry) {
-        setAccessError("Verification failed. Enter the matching Recovery Email/Phrase or a connected phone's Pairing Key / Web PIN.");
+        setAccessError("Verification failed. Enter the matching Recovery Phrase (hashed) or a connected phone's Pairing Key / Web PIN.");
         return;
       }
 
@@ -514,14 +511,9 @@ export default function DashboardPage() {
           oldCode = targetCode;
           finalCode = rotated;
         }
-      } else {
-        localStorage.setItem("at_nx_fam", targetCode);
-        setFamilyId(targetCode);
-        setFamilyData(updatedFam);
       }
-      localStorage.setItem("at_nx_role", "family");
       setResetResult({ code: finalCode, adminKey: nextAdminKey, oldCode });
-      setAccessError("");
+      setAccessError("Keys reset! Save the new Admin Key above and sign in normally.");
       setResetProof("");
       setResetNewAdminKey("");
     } catch (e: any) {
@@ -662,7 +654,7 @@ export default function DashboardPage() {
     });
   }, [activeDev, sessionPairingKey, activeDeviceId, relayVerdicts]);
 
-  // Separate SMS Relay points
+  // Separate SMS Relay points (fail-closed: quarantine unverified/invalid packets)
   const relayPointsAsc = useMemo<MapPoint[]>(() => {
     if (!activeDev?.relay_locations || typeof activeDev.relay_locations !== "object") return [];
     const arr: MapPoint[] = [];
@@ -670,8 +662,8 @@ export default function DashboardPage() {
       const pt = normalizePoint(v, k);
       if (!pt) return;
       const vState = sessionPairingKey ? relayVerdicts[`${activeDeviceId}|${k}`] || "unverified" : "unverified";
-      if (vState === "invalid") return;
-      arr.push({ ...pt, source: "sms_relay", relayVerified: vState === "verified" });
+      if (vState !== "verified") return;
+      arr.push({ ...pt, source: "sms_relay", relayVerified: true });
     });
     return arr.sort((a, b) => a.timestamp - b.timestamp);
   }, [activeDev, relayVerdicts, sessionPairingKey, activeDeviceId]);
